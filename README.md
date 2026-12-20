@@ -91,7 +91,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.0` après `v1.0.0`. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.2.0` après `v1.1.0`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.2.0`. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
 
 ### Organisation du code
 
