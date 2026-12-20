@@ -7,8 +7,10 @@ mod detail;
 mod links;
 mod place;
 mod prefs;
+mod settings;
 mod sheet;
 mod update;
+mod whatsnew;
 
 use crate::ble;
 use crate::lang::Lang;
@@ -166,6 +168,12 @@ pub struct App {
     added: Option<Key>,
     backup: Option<backup::Step>,
     news: update::News,
+    settings: Option<settings::Lookup>,
+    whats_new: bool,
+    /// La personne regarde l'application. Sinon, même la conversation ouverte compte comme non lue.
+    watched: bool,
+    /// Nombre de messages non lus affiché dans le titre de la fenêtre.
+    title_unread: u32,
     /// L'apparence vient d'être reprise d'une sauvegarde.
     new_shade: bool,
 
@@ -199,6 +207,12 @@ impl App {
             repaint.request_repaint();
         }));
         store.settle();
+        let first_time = store.last.is_none() && store.modules.is_empty();
+        let whats_new = !private && whatsnew::due(store.seen.as_deref(), first_time);
+        let noted = whats_new || store.seen.as_deref() == Some(env!("CARGO_PKG_VERSION"));
+        if !noted {
+            store.seen = Some(env!("CARGO_PKG_VERSION").into());
+        }
         if options.screenshot.is_some() {
             // Une fenêtre jamais dessinée (écran verrouillé, par exemple) n'appelle plus rien : ce fil le signale à sa place.
             let _ = std::thread::Builder::new().name("garde".into()).spawn(|| {
@@ -213,7 +227,7 @@ impl App {
             p: palette(false),
             store,
             demo_history: History::default(),
-            unsaved_since: None,
+            unsaved_since: (!noted).then(Instant::now),
             phase: Phase::Idle,
             target: String::new(),
             found: vec![],
@@ -248,6 +262,10 @@ impl App {
             added: None,
             backup: None,
             news: update::News { watch: (!private && !cfg!(test)).then(|| crate::update::watch(ctx.clone())), ..Default::default() },
+            settings: None,
+            whats_new,
+            watched: true,
+            title_unread: 0,
             new_shade: false,
             program: crate::origin().and_then(|exe| built_at(&exe).map(|t| (exe, t))).filter(|_| !private),
             outdated: false,
@@ -546,7 +564,7 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn receive(&mut self, conv: Conv, author: Option<String>, text: String, at: u32, hops: Option<u8>, snr: Option<f32>) {
-        let open = self.pane == Pane::Chat(conv.clone());
+        let open = self.watched && self.pane == Pane::Chat(conv.clone());
         let context = self.radio_context();
         let mut trace = std::mem::take(&mut self.trace);
         let mut added = false;
@@ -1448,6 +1466,19 @@ impl App {
             }
         });
 
+        self.section(
+            ui,
+            t!("Horloge du module", "Module clock", "Klok van de module"),
+            t!(
+                "L'application la règle à chaque connexion. Faites-le vous-même si l'heure des messages semble fausse.",
+                "The app sets it at every connection. Do it yourself if message times look wrong.",
+                "De app zet ze juist bij elke verbinding. Doe het zelf als de tijd van berichten niet lijkt te kloppen."
+            ),
+        );
+        if button(ui, &p, t!("Mettre à l'heure", "Set the clock", "Klok juist zetten"), Look::Quiet, self.phase == Phase::Ready).clicked() {
+            self.send(Command::SetClock);
+        }
+
         if let Some(pin) = device.and_then(|d| d.pin) {
             self.section(
                 ui,
@@ -1578,7 +1609,7 @@ impl App {
     // ---------------------------------------------------------------- contrôle par image
 
     /// Place l'application sur un écran donné, pour vérifier son apparence.
-    fn stage(&mut self) {
+    fn stage(&mut self, ctx: &egui::Context) {
         let Some(view) = self.options.view.clone() else { return };
         match view.as_str() {
             "pairing" => self.phase = Phase::Pairing,
@@ -1601,6 +1632,13 @@ impl App {
                 self.news.found = Some(crate::update::Update { version: "1.1.0".into(), file: String::new() });
                 self.news.asked = view == "update-asked";
             }
+            "settings" => self.settings = Some(Default::default()),
+            "settings-latest" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Latest)),
+            "settings-soon" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Soon("1.3.0".into()))),
+            "settings-found" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Ready(crate::update::Update { version: "1.3.0".into(), file: String::new() }))),
+            // Interroge vraiment GitHub.
+            "settings-ask" => self.settings = Some(settings::Lookup::Asking(crate::update::ask(ctx.clone()))),
+            "whats-new" => self.whats_new = true,
             "backup" => self.backup = Some(backup::Step::Choice),
             // Ouvre la vraie fenêtre de fichier du système.
             "backup-file" => self.backup = Some(backup::Step::Ask(backup::Goal::Save)),
@@ -1802,12 +1840,30 @@ impl App {
         }
     }
 
+    /// Le nombre de messages non lus se voit aussi quand la fenêtre est derrière une autre.
+    fn count_unread(&mut self, ctx: &egui::Context) {
+        // Une capture se fait sans prendre la main : on la montre comme si quelqu'un la regardait.
+        self.watched = self.options.screenshot.is_some() || ctx.input(|i| i.focused);
+        if let (true, Pane::Chat(conv)) = (self.watched, self.pane.clone()) {
+            if self.history().is_some_and(|h| h.unread.remove(&conv).is_some()) {
+                self.touch();
+            }
+        }
+        let unread = self.history_ref().map_or(0, |h| h.unread.values().sum());
+        if unread != self.title_unread {
+            self.title_unread = unread;
+            let title = if unread > 0 { format!("({unread}) {}", crate::APP_NAME) } else { crate::APP_NAME.to_owned() };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "macos")]
         self.check_about(ctx);
         self.watch_probe(ctx);
         self.watch_place();
         self.news.read();
+        self.count_unread(ctx);
         if let Some((exe, launched)) = self.program.as_ref().filter(|_| !self.outdated) {
             self.outdated = built_at(exe).is_some_and(|t| t != *launched);
         }
@@ -1839,7 +1895,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        self.stage();
+        self.stage(&ui.ctx().clone());
         self.p = palette(ui.visuals().dark_mode);
         let p = self.p;
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
@@ -1876,6 +1932,8 @@ impl App {
         }
         self.add_window(&ui.ctx().clone());
         self.backup_window(&ui.ctx().clone());
+        self.settings_window(&ui.ctx().clone());
+        self.whats_new_window(&ui.ctx().clone());
         if std::mem::take(&mut self.new_shade) {
             ui.ctx().set_theme(self.store.shade.preference());
         }
@@ -2433,6 +2491,67 @@ mod tests {
         }
         click(&mut app, &ctx, near);
         assert!(app.probe.is_some() && app.pane == Pane::Map, "le bouton n'est pas redevenu utilisable");
+    }
+
+    /// Une conversation ouverte dans une fenêtre que personne ne regarde compte quand même, et le titre le dit.
+    #[test]
+    fn the_window_title_counts_unread_messages() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let mut title = String::new();
+        let mut show = |app: &mut App, focused: bool| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(980.0, 680.0))), focused, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.tick(&ui.ctx().clone());
+                app.draw(ui);
+            });
+            output.textures_delta.clear();
+            for command in output.viewport_output.values().flat_map(|v| &v.commands) {
+                if let egui::ViewportCommand::Title(text) = command {
+                    title = text.clone();
+                }
+            }
+            title.clone()
+        };
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.phase != Phase::Ready {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            show(&mut app, true);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.demo_history.unread.clear();
+        app.open_chat(channel_conv("Public"));
+        assert_eq!(show(&mut app, true), "Tchiniss Companion");
+        let message = |app: &mut App, text: &str| app.receive(channel_conv("Public"), Some("Jo".into()), text.into(), now(), Some(0), None);
+        message(&mut app, "un");
+        assert_eq!(show(&mut app, true), "Tchiniss Companion");
+        show(&mut app, false);
+        message(&mut app, "deux");
+        message(&mut app, "trois");
+        assert_eq!(show(&mut app, false), "(2) Tchiniss Companion");
+        assert_eq!(show(&mut app, true), "Tchiniss Companion");
+    }
+
+    /// La roue dentée mène à la réponse de GitHub, et « Télécharger » confie le fichier au navigateur.
+    #[test]
+    fn an_update_asked_for_is_shown_even_if_it_was_put_off() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let update = crate::update::Update { version: "9.0.0".into(), file: "https://github.com/fichier.zip".into() };
+        app.news.later = Some("9.0.0".into());
+        let (answer, waiting) = mpsc::channel();
+        app.settings = Some(settings::Lookup::Asking(waiting));
+        frame(&mut app, &ctx, vec![]);
+        assert!(matches!(app.settings, Some(settings::Lookup::Asking(_))) && app.news.found.is_none());
+        answer.send(Some(crate::update::Answer::Ready(update.clone()))).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        assert!(matches!(app.settings, Some(settings::Lookup::Said(_))) && app.news.found == Some(update));
+        // Sans réponse, la fenêtre le dit au lieu d'attendre toujours.
+        let (answer, waiting) = mpsc::channel();
+        app.settings = Some(settings::Lookup::Asking(waiting));
+        answer.send(None).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        assert!(matches!(app.settings, Some(settings::Lookup::Failed)));
     }
 
     /// Le bandeau ouvre le fichier de ce système dans le navigateur ; « Plus tard » le fait taire pour cette version.

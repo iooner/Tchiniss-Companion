@@ -15,6 +15,15 @@ pub struct Update {
     pub file: String,
 }
 
+/// Ce que GitHub répond à qui demande s'il y a du nouveau.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Latest,
+    /// Publiée, mais le fichier de ce système n'y est pas encore joint.
+    Soon(String),
+    Ready(Update),
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -37,7 +46,7 @@ fn file_name() -> String {
 }
 
 /// `v1`, `v1.2` et `1.2.3-test` conviennent. Une version d'essai passe avant la version finale du même numéro.
-fn rank(version: &str) -> Option<([u32; 3], bool)> {
+pub fn rank(version: &str) -> Option<([u32; 3], bool)> {
     let version = version.trim_start_matches(['v', 'V']);
     let (numbers, trial) = version.split_once('-').map_or((version, false), |(numbers, _)| (numbers, true));
     let mut rank = [0; 3];
@@ -47,16 +56,20 @@ fn rank(version: &str) -> Option<([u32; 3], bool)> {
     Some((rank, !trial))
 }
 
-/// Les fichiers arrivent quelques minutes après la publication : sans celui de ce système, on attend.
-fn newer(release: Release, ours: &str, file: &str) -> Option<Update> {
-    if rank(&release.tag_name)? <= rank(ours)? {
-        return None;
+/// Les fichiers arrivent quelques minutes après la publication.
+fn newer(release: Release, ours: &str, file: &str) -> Answer {
+    // Une étiquette qui n'est pas un numéro ne compte pas.
+    if rank(&release.tag_name).is_none_or(|theirs| Some(theirs) <= rank(ours)) {
+        return Answer::Latest;
     }
-    let asset = release.assets.into_iter().find(|a| a.name == file && a.browser_download_url.starts_with(FILES))?;
-    Some(Update { version: release.tag_name.trim_start_matches(['v', 'V']).to_owned(), file: asset.browser_download_url })
+    let version = release.tag_name.trim_start_matches(['v', 'V']).to_owned();
+    match release.assets.into_iter().find(|a| a.name == file && a.browser_download_url.starts_with(FILES)) {
+        Some(asset) => Answer::Ready(Update { version, file: asset.browser_download_url }),
+        None => Answer::Soon(version),
+    }
 }
 
-pub fn check(ours: &str) -> Result<Option<Update>, Box<dyn std::error::Error>> {
+pub fn check(ours: &str) -> Result<Answer, Box<dyn std::error::Error>> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).user_agent(crate::USER_AGENT).build().into();
     let answer = agent.get(LATEST).header("Accept", "application/vnd.github+json").call()?.body_mut().with_config().limit(2_000_000).read_to_vec()?;
     Ok(newer(serde_json::from_slice(&answer)?, ours, &file_name()))
@@ -68,17 +81,27 @@ pub fn watch(ctx: eframe::egui::Context) -> mpsc::Receiver<Update> {
     let _ = std::thread::Builder::new().name("version".into()).spawn(move || loop {
         // Sans internet, l'application fonctionne comme d'habitude : on réessaie plus tard, sans rien dire.
         let hours = match check(env!("CARGO_PKG_VERSION")) {
-            Ok(Some(update)) => {
+            Ok(Answer::Ready(update)) => {
                 if found.send(update).is_err() {
                     return;
                 }
                 ctx.request_repaint();
                 12
             }
-            Ok(None) => 12,
-            Err(_) => 1,
+            Ok(Answer::Latest) => 12,
+            Ok(Answer::Soon(_)) | Err(_) => 1,
         };
         std::thread::sleep(Duration::from_secs(hours * 3_600));
+    });
+    waiting
+}
+
+/// Une seule vérification, demandée par la personne. Rien en retour si GitHub n'a pas répondu.
+pub fn ask(ctx: eframe::egui::Context) -> mpsc::Receiver<Option<Answer>> {
+    let (answer, waiting) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("version-demandée".into()).spawn(move || {
+        let _ = answer.send(check(env!("CARGO_PKG_VERSION")).ok());
+        ctx.request_repaint();
     });
     waiting
 }
@@ -95,7 +118,11 @@ mod tests {
 
     #[test]
     fn only_a_higher_version_is_announced() {
-        let found = |tag: &str, ours: &str| newer(release(tag, "a.zip", FILES), ours, "a.zip").map(|u| u.version);
+        let found = |tag: &str, ours: &str| match newer(release(tag, "a.zip", FILES), ours, "a.zip") {
+            Answer::Ready(update) => Some(update.version),
+            Answer::Latest => None,
+            soon => panic!("{soon:?}"),
+        };
         for (tag, ours) in [("v1.0.1", "1.0.0"), ("v1.10.0", "1.9.3"), ("v2", "1.9.9"), ("v1.0.0", "1.0.0-test"), ("1.1", "1.0.0")] {
             assert_eq!(found(tag, ours).as_deref(), Some(tag.trim_start_matches('v')), "{tag} après {ours}");
         }
@@ -106,9 +133,9 @@ mod tests {
 
     #[test]
     fn only_our_own_file_for_this_system_is_offered() {
-        let found = newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "a.zip").unwrap();
-        assert_eq!(found.file, format!("{FILES}a.zip"));
-        assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "b.zip"), None);
-        assert_eq!(newer(release("v2.0.0", "a.zip", "https://exemple.be/"), "1.0.0", "a.zip"), None);
+        let soon = Answer::Soon("2.0.0".into());
+        assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "a.zip"), Answer::Ready(Update { version: "2.0.0".into(), file: format!("{FILES}a.zip") }));
+        assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "b.zip"), soon);
+        assert_eq!(newer(release("v2.0.0", "a.zip", "https://exemple.be/"), "1.0.0", "a.zip"), soon);
     }
 }

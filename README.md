@@ -22,7 +22,9 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 - Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation.
 - Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
 - Sauvegarde les conversations, les contacts et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts peuvent aussi être remis dans un module remplacé ou réinitialisé.
-- Signale une nouvelle version et propose de la télécharger.
+- Signale une nouvelle version, propose de la télécharger et montre ce qui a changé.
+- Affiche le nombre de messages non lus dans le titre de la fenêtre.
+- Met l'horloge du module à l'heure, à chaque connexion ou sur demande.
 - Parle français, néerlandais et anglais.
 - Propose un mode démo, « Essayer sans module », qui ne demande aucun matériel.
 
@@ -36,7 +38,7 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 | --- | --- |
 | ![Fiche d'un relais avec sa position et son signal](docs/relais.png) | ![Nom et position du module](docs/module.png) |
 
-Une petite barre, en bas de la fenêtre, permet de choisir la langue et l'apparence : jour, nuit ou comme l'ordinateur. Son bouton central ouvre la sauvegarde.
+Une petite barre, en bas de la fenêtre, permet de choisir la langue et l'apparence : jour, nuit ou comme l'ordinateur. La roue dentée, au centre, ouvre la sauvegarde, la recherche de mises à jour et les nouveautés.
 
 ![Carte en thème sombre](docs/carte-sombre.png)
 
@@ -75,7 +77,7 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
   - Windows : `%APPDATA%\Tchiniss Companion`
 - Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts. Les canaux et la clé privée du module n'y sont pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
-- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement puis toutes les 12 heures, elle demande aussi à GitHub le numéro de la dernière version. Aucun message, contact ni position du module n'est envoyé.
+- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version. Aucun message, contact ni position du module n'est envoyé.
 - La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
 - Le module ne joint sa position à ses annonces que si vous activez ce partage.
 
@@ -91,7 +93,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.2.0` après `v1.1.0`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.2.0`. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.3` après `v1.1.2`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.3`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
 
 ### Organisation du code
 

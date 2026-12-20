@@ -9,7 +9,7 @@
 
 - [ ] Configurer et piloter à distance, seulement si la personne l'active (opt-in)
 - [ ] Enregistrer le mot de passe de son relais pour le configurer dans l'app
-- [ ] Bouton de synchronisation de l'horloge, et synchronisation automatique au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app met l'horloge à l'heure à chaque connexion.
+- [ ] Synchroniser l'horloge automatiquement au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app la règle à chaque connexion et sur demande.
 - [ ] Mettre à jour le micrologiciel du module Companion et du relais
 - [ ] Sauvegarder aussi les canaux du module
 - [ ] Historique des tests de chaque relais, pour comparer les positions d'antenne
@@ -29,6 +29,10 @@
 
 # Fait
 
+- [x] Fenêtre « Quoi de neuf » après une mise à jour
+- [x] Réglages : sauvegarde, recherche de mises à jour et nouveautés
+- [x] Bouton pour mettre le module à l'heure
+- [x] Nombre de messages non lus dans le titre de la fenêtre
 - [x] Essai avec un vrai module
 - [x] Signaler une nouvelle version publiée sur GitHub et la télécharger au clic
 - [x] Licence MIT

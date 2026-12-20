@@ -22,6 +22,11 @@ impl News {
             }
         }
     }
+
+    /// Demandée par la personne : elle revient même si elle avait été remise à plus tard.
+    pub fn offer(&mut self, update: Update) {
+        (self.found, self.asked, self.later) = (Some(update), false, None);
+    }
 }
 
 impl App {
@@ -70,14 +75,21 @@ impl App {
             }
         } else {
             if press(ui, t!("Télécharger", "Download", "Downloaden"), true) {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(update.file));
-                self.news.asked = true;
+                self.download_update(&ui.ctx().clone());
             }
             if press(ui, t!("Plus tard", "Later", "Later"), false) {
                 self.dismiss_update();
             }
         }
         area.with_min_y(band.bottom())
+    }
+
+    /// Confie le fichier au navigateur ; le bandeau dit ensuite quoi en faire.
+    pub(super) fn download_update(&mut self, ctx: &egui::Context) {
+        if let Some(update) = &self.news.found {
+            ctx.open_url(egui::OpenUrl::new_tab(&update.file));
+            self.news.asked = true;
+        }
     }
 
     fn dismiss_update(&mut self) {

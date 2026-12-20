@@ -30,6 +30,7 @@ pub enum Command {
     Reboot,
     SaveContact(Contact),
     ForgetPath(Key),
+    SetClock,
     TestLink { tag: u32, hash: Vec<u8> },
     SetPosition { lat: f64, lon: f64 },
     SetSharing(Sharing),
@@ -239,7 +240,7 @@ impl<F: Fn(Event)> Session<F> {
             Err(Fail::Lost) => return Err(Fail::Lost),
             _ => {}
         }
-        self.set_clock().await?;
+        keep_going(self.set_clock().await.map(|_| ()))?;
         keep_going(self.battery().await)?;
         for index in 0..channels {
             match self.request(cmd::channel(index), REPLY, |f| matches!(f, Frame::ChannelInfo { .. })).await {
@@ -296,15 +297,18 @@ impl<F: Fn(Event)> Session<F> {
         Ok(report.join("\n"))
     }
 
-    async fn set_clock(&mut self) -> Result<(), Fail> {
-        let result = self.request(cmd::set_time(now()), REPLY, |f| matches!(f, Frame::Ok)).await;
-        if let Err(Fail::Refused(6)) = result {
-            if let Ok(Frame::Time(theirs)) = self.request(cmd::get_time(), REPLY, |f| matches!(f, Frame::Time(_))).await {
-                (self.emit)(Event::ClockAhead(theirs.saturating_sub(now())));
-            }
-            return Ok(());
-        }
-        keep_going(result.map(|_| ()))
+    /// Met le module à l'heure. Renvoie son avance en secondes s'il a refusé de reculer, zéro sinon.
+    async fn set_clock(&mut self) -> Result<u32, Fail> {
+        let ahead = match self.request(cmd::set_time(now()), REPLY, |f| matches!(f, Frame::Ok)).await {
+            Ok(_) => 0,
+            Err(Fail::Refused(6)) => match self.request(cmd::get_time(), REPLY, |f| matches!(f, Frame::Time(_))).await? {
+                Frame::Time(theirs) => theirs.saturating_sub(now()),
+                _ => 0,
+            },
+            Err(fail) => return Err(fail),
+        };
+        (self.emit)(Event::ClockAhead(ahead));
+        Ok(ahead)
     }
 
     async fn battery(&mut self) -> Result<(), Fail> {
@@ -402,6 +406,18 @@ impl<F: Fn(Event)> Session<F> {
             Command::Reboot => self.write(cmd::reboot()).await,
             Command::SaveContact(contact) => self.request(cmd::save_contact(&contact.body), REPLY, is_ok).await.map(|_| {
                 (self.emit)(Event::Contact { contact, saved: true });
+            }),
+            Command::SetClock => self.set_clock().await.map(|ahead| {
+                let text = match ahead {
+                    // Le temps de l'échange, ou une horloge à la seconde près.
+                    0..=5 => t!("Le module est à l'heure.", "The module's clock is right.", "De klok van de module staat juist.").to_owned(),
+                    _ => tf!(
+                        "L'horloge du module avance de {ahead} secondes, et il refuse de revenir en arrière. Le redémarrer suffit parfois.",
+                        "The module's clock is {ahead} seconds ahead, and it refuses to go back. Restarting it sometimes helps.",
+                        "De klok van de module loopt {ahead} seconden voor en hij weigert terug te gaan. Herstarten helpt soms."
+                    ),
+                };
+                (self.emit)(Event::Notice(text));
             }),
             // Un refus n'empêche pas d'envoyer : le message suivra alors l'ancien chemin.
             Command::ForgetPath(key) => keep_going(self.request(cmd::forget_path(&key), REPLY, is_ok).await.map(|_| ())),
@@ -591,6 +607,13 @@ mod tests {
         let seen: Vec<&Contact> = events.iter().filter_map(|e| if let Event::Contact { contact, saved: true } = e { Some(contact) } else { None }).filter(|c| c.key == key).collect();
         assert_eq!(seen, [&contact, &contact]);
         assert!(events.iter().any(|e| matches!(e, Event::Sent { msg: 8, flood: true, .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_clock_is_set_on_request() {
+        let events = with_ready_session(vec![(10, Command::SetClock)], 15).await;
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ClockAhead(0))).count(), 2);
+        assert!(events.iter().any(|e| matches!(e, Event::Notice(text) if text == "Le module est à l'heure.")));
     }
 
     #[tokio::test(start_paused = true)]

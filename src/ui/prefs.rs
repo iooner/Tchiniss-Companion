@@ -1,4 +1,4 @@
-//! Petite barre toujours visible : jour, nuit ou comme l'ordinateur, la sauvegarde et la langue.
+//! Petite barre toujours visible : jour, nuit ou comme l'ordinateur, les réglages et la langue.
 
 use super::*;
 use crate::lang::{self, Lang};
@@ -38,16 +38,17 @@ fn icon(painter: &egui::Painter, shade: Shade, c: egui::Pos2, color: egui::Color
     }
 }
 
-/// Une flèche qui se pose dans un bac.
-fn disk(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
-    let pen = Stroke::new(1.5, color);
-    painter.line_segment([c + vec2(0.0, -7.0), c + vec2(0.0, 2.0)], pen);
-    painter.line(vec![c + vec2(-3.5, -1.5), c + vec2(0.0, 2.0), c + vec2(3.5, -1.5)], pen);
-    painter.line(vec![c + vec2(-6.5, 2.0), c + vec2(-6.5, 6.5), c + vec2(6.5, 6.5), c + vec2(6.5, 2.0)], pen);
+/// Roue dentée : un anneau épais et huit dents courtes, pour ne pas la confondre avec le soleil.
+fn gear(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32) {
+    painter.circle_stroke(c, 4.3, Stroke::new(2.4, color));
+    for i in 0..8 {
+        let d = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+        painter.line_segment([c + d * 5.0, c + d * 7.6], Stroke::new(2.8, color));
+    }
 }
 
 impl App {
-    /// Dessine les deux réglages aux extrémités de `bar`, et la sauvegarde entre eux.
+    /// Dessine les deux réglages aux extrémités de `bar`, et la roue dentée entre eux.
     pub(super) fn preferences(&mut self, ui: &mut Ui, bar: Rect) {
         let p = self.p;
         let size = vec2(34.0, 26.0);
@@ -83,11 +84,11 @@ impl App {
         }
 
         let middle = (bar.left() + size.x * 3.0 + bar.right() - size.x * Lang::ALL.len() as f32) / 2.0;
-        let label = t!("Sauvegarder ou restaurer", "Back up or restore", "Back-up maken of terugzetten");
+        let label = t!("Réglages", "Settings", "Instellingen");
         let (rect, color, response) = segment(ui, plate(ui, middle - size.x / 2.0, 1), 0, label, false);
-        disk(ui.painter(), rect.center(), color);
+        gear(ui.painter(), rect.center(), color);
         if response.on_hover_text(label).clicked() {
-            self.backup = Some(super::backup::Step::Choice);
+            self.settings = Some(Default::default());
         }
 
         let at = plate(ui, bar.right() - size.x * Lang::ALL.len() as f32, Lang::ALL.len());

@@ -289,6 +289,9 @@ pub struct Store {
     /// Ne plus proposer la position de l'ordinateur au lancement.
     #[serde(default)]
     pub no_place_offer: bool,
+    /// Version dont les nouveautés ont déjà été vues.
+    #[serde(default)]
+    pub seen: Option<String>,
 }
 
 /// Apparence choisie.
