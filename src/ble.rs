@@ -92,12 +92,12 @@ impl Worker {
                     (self.emit)(Event::Closed(why));
                 }
                 Command::Demo => {
-                    (self.emit)(Event::Connected { id: "demo".into(), name: "Démo".into(), demo: true });
+                    (self.emit)(Event::Connected { id: "demo".into(), name: t!("Démo", "Demo", "Demo").into(), demo: true });
                     let emit = self.emit.clone();
                     let end = Session::new(sim::start(), move |e| emit(e)).run(&mut commands).await;
                     (self.emit)(Event::Closed(match end {
                         End::User => None,
-                        _ => Some("Le module simulé s'est arrêté.".into()),
+                        _ => Some(t!("Le module simulé s'est arrêté.", "The simulated module has stopped.", "De gesimuleerde module is gestopt.").into()),
                     }));
                 }
                 _ => {}
@@ -109,7 +109,8 @@ impl Worker {
         if self.adapter.is_none() {
             let manager = Manager::new().await.map_err(explain)?;
             let found = manager.adapters().await.map_err(explain)?.into_iter().next();
-            self.adapter = Some(found.ok_or("Aucun Bluetooth n'a été trouvé sur cet ordinateur.")?);
+            self.adapter =
+                Some(found.ok_or(t!("Aucun Bluetooth n'a été trouvé sur cet ordinateur.", "No Bluetooth was found on this computer.", "Er is geen bluetooth gevonden op deze computer."))?);
         }
         let adapter = self.adapter.clone().expect("adapter set above");
         // Juste après l'allumage, l'état peut mettre un instant à suivre.
@@ -120,7 +121,12 @@ impl Worker {
             sleep(Duration::from_millis(250)).await;
         }
         self.adapter = None;
-        Err("Le Bluetooth est éteint ou n'est pas autorisé pour cette application. Vérifiez-le dans les réglages du système, puis réessayez.".into())
+        Err(t!(
+            "Le Bluetooth est éteint ou n'est pas autorisé pour cette application. Vérifiez-le dans les réglages du système, puis réessayez.",
+            "Bluetooth is off or not allowed for this app. Check it in the system settings, then try again.",
+            "Bluetooth staat uit of is niet toegestaan voor deze app. Controleer dit in de systeeminstellingen en probeer het opnieuw."
+        )
+        .into())
     }
 
     /// Modules visibles, y compris ceux déjà reliés au système (ils ne s'annoncent plus).
@@ -144,7 +150,7 @@ impl Worker {
         let next = loop {
             for p in self.visible(&adapter).await {
                 let Ok(Some(info)) = p.properties().await else { continue };
-                let name = info.local_name.unwrap_or_else(|| "Module sans nom".into());
+                let name = info.local_name.unwrap_or_else(|| t!("Module sans nom", "Unnamed module", "Module zonder naam").into());
                 (self.emit)(Event::Found { id: p.id().to_string(), name, rssi: info.rssi });
             }
             if Instant::now() >= until {
@@ -190,8 +196,8 @@ impl Worker {
                     }
                     match end {
                         End::User => return None,
-                        End::Lost if was_connected => "La liaison avec le module est perdue.".to_owned(),
-                        End::Lost => PIN_REFUSED.to_owned(),
+                        End::Lost if was_connected => t!("La liaison avec le module est perdue.", "The link with the module was lost.", "De verbinding met de module is verbroken.").to_owned(),
+                        End::Lost => pin_refused(),
                         End::Silent(why) => why,
                     }
                 }
@@ -225,13 +231,25 @@ impl Worker {
     async fn open(&mut self, id: &str, quiet: bool) -> Result<(Peripheral, Link), String> {
         let adapter = self.adapter().await?;
         let peripheral = self.find(&adapter, id).await?;
-        timeout(Duration::from_secs(20), peripheral.connect()).await.map_err(|_| "Le module ne répond pas. Rapprochez-le et vérifiez qu'aucun téléphone n'y est déjà connecté.")?.map_err(explain)?;
-        timeout(Duration::from_secs(20), peripheral.discover_services()).await.map_err(|_| "Le module s'est connecté mais ne répond pas.")?.map_err(explain)?;
+        timeout(Duration::from_secs(20), peripheral.connect())
+            .await
+            .map_err(|_| {
+                t!(
+                    "Le module ne répond pas. Rapprochez-le et vérifiez qu'aucun téléphone n'y est déjà connecté.",
+                    "The module is not responding. Bring it closer and check that no phone is already connected to it.",
+                    "De module antwoordt niet. Breng hem dichterbij en controleer of er geen telefoon mee verbonden is."
+                )
+            })?
+            .map_err(explain)?;
+        timeout(Duration::from_secs(20), peripheral.discover_services())
+            .await
+            .map_err(|_| t!("Le module s'est connecté mais ne répond pas.", "The module connected but is not responding.", "De module is verbonden maar antwoordt niet."))?
+            .map_err(explain)?;
 
         let characteristics = peripheral.characteristics();
         let pick = |id: &str| characteristics.iter().find(|c| c.uuid == uuid(id)).cloned();
         let (Some(write), Some(notify)) = (pick(WRITE_CHAR), pick(NOTIFY_CHAR)) else {
-            return Err("Cet appareil n'est pas un module MeshCore Companion.".into());
+            return Err(t!("Cet appareil n'est pas un module MeshCore Companion.", "This device is not a MeshCore Companion module.", "Dit apparaat is geen MeshCore Companion-module.").into());
         };
 
         let mut notifications = peripheral.notifications().await.map_err(explain)?;
@@ -239,7 +257,10 @@ impl Worker {
         if !quiet {
             self.phase(Phase::Pairing);
         }
-        timeout(PAIRING, peripheral.subscribe(&notify)).await.map_err(|_| "Le code PIN n'a pas été saisi à temps.")?.map_err(explain)?;
+        timeout(PAIRING, peripheral.subscribe(&notify))
+            .await
+            .map_err(|_| t!("Le code PIN n'a pas été saisi à temps.", "The PIN code was not entered in time.", "De pincode is niet op tijd ingevoerd."))?
+            .map_err(explain)?;
 
         let (frames, rx) = mpsc::unbounded_channel();
         let this = peripheral.id();
@@ -286,7 +307,12 @@ impl Worker {
             }
             if Instant::now() >= until {
                 let _ = adapter.stop_scan().await;
-                return Err("Module introuvable. Vérifiez qu'il est allumé, proche, et qu'aucun téléphone n'y est déjà connecté.".into());
+                return Err(t!(
+                    "Module introuvable. Vérifiez qu'il est allumé, proche, et qu'aucun téléphone n'y est déjà connecté.",
+                    "Module not found. Check that it is on, close by, and that no phone is already connected to it.",
+                    "Module niet gevonden. Controleer of hij aan staat, dichtbij is en niet al met een telefoon verbonden is."
+                )
+                .into());
             }
             sleep(Duration::from_millis(400)).await;
         }
@@ -302,16 +328,28 @@ async fn cancelled(commands: &mut UnboundedReceiver<Command>) {
     }
 }
 
-const PIN_REFUSED: &str = "L'appairage n'a pas abouti. Vérifiez le code PIN. S'il a changé, oubliez d'abord le module dans les réglages Bluetooth du système, puis réessayez.";
+fn pin_refused() -> String {
+    t!(
+        "L'appairage n'a pas abouti. Vérifiez le code PIN. S'il a changé, oubliez d'abord le module dans les réglages Bluetooth du système, puis réessayez.",
+        "Pairing did not work. Check the PIN code. If it has changed, first forget the module in the system's Bluetooth settings, then try again.",
+        "Het koppelen is niet gelukt. Controleer de pincode. Is die gewijzigd, vergeet dan eerst de module in de bluetoothinstellingen van het systeem en probeer het opnieuw."
+    )
+    .to_owned()
+}
 
 fn explain(error: btleplug::Error) -> String {
     let raw = error.to_string();
     let low = raw.to_lowercase();
     if matches!(error, btleplug::Error::PermissionDenied) {
-        return "L'accès au Bluetooth est refusé. Autorisez cette application dans Réglages Système, Confidentialité et sécurité, Bluetooth.".into();
+        return t!(
+            "L'accès au Bluetooth est refusé. Autorisez cette application dans Réglages Système, Confidentialité et sécurité, Bluetooth.",
+            "Bluetooth access is denied. Allow this app in System Settings, Privacy & Security, Bluetooth.",
+            "De toegang tot bluetooth is geweigerd. Sta deze app toe in Systeeminstellingen, Privacy en beveiliging, Bluetooth."
+        )
+        .into();
     }
     if ["authenti", "encrypt", "pairing", "chiffrement", "jumelage"].iter().any(|word| low.contains(word)) {
-        return PIN_REFUSED.into();
+        return pin_refused();
     }
-    format!("Le Bluetooth a signalé un problème : {raw}")
+    tf!("Le Bluetooth a signalé un problème : {raw}", "Bluetooth reported a problem: {raw}", "Bluetooth meldde een probleem: {raw}")
 }

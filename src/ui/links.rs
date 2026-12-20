@@ -8,7 +8,9 @@ use crate::store::LinkTest;
 const DAY: i64 = 86_400;
 
 /// Le micrologiciel accepterait plusieurs tests, mais il n'y a qu'une antenne : les réponses se gêneraient.
-pub const ONE_AT_A_TIME: &str = "Un seul test à la fois. Attendez la fin de celui en cours.";
+pub fn one_at_a_time() -> &'static str {
+    t!("Un seul test à la fois. Attendez la fin de celui en cours.", "One test at a time. Wait for the current one to finish.", "Eén test tegelijk. Wacht tot de huidige klaar is.")
+}
 
 /// Seuls les relais et les salons répondent à un test.
 pub fn testable(relay: &DirectRelay) -> bool {
@@ -35,19 +37,19 @@ pub struct Probe {
 /// Le module ne donne ici que le rapport signal/bruit.
 fn snr_word(snr: f32) -> &'static str {
     match snr {
-        s if s >= 5.0 => "Excellent",
-        s if s >= 0.0 => "Bon",
-        s if s >= -6.0 => "Moyen",
-        _ => "Faible",
+        s if s >= 5.0 => t!("Excellent", "Excellent", "Uitstekend"),
+        s if s >= 0.0 => t!("Bon", "Good", "Goed"),
+        s if s >= -6.0 => t!("Moyen", "Fair", "Matig"),
+        _ => t!("Faible", "Weak", "Zwak"),
     }
 }
 
 pub fn hears_text(hears: Hears) -> String {
     match hears {
         Hears::Yes(Some(snr)) => snr_word(snr).into(),
-        Hears::Yes(None) => "Oui".into(),
-        Hears::No => "Pas de réponse".into(),
-        Hears::Unknown => "À tester".into(),
+        Hears::Yes(None) => t!("Oui", "Yes", "Ja").into(),
+        Hears::No => t!("Pas de réponse", "No reply", "Geen antwoord").into(),
+        Hears::Unknown => t!("À tester", "Not tested", "Niet getest").into(),
     }
 }
 
@@ -264,7 +266,7 @@ impl App {
             if let Some(relay) = relay {
                 self.link(&painter, me, spot, relay, hears);
             }
-            us(&painter, &p, me, "Vous", spot.y > me.y);
+            us(&painter, &p, me, t!("Vous", "You", "Jij"), spot.y > me.y);
         }
         marker(&painter, &p, spot, kind, name, me.is_some_and(|me| me.y > spot.y));
         let again = map::controls(ui, &p, rect, &mut view, self.tiles.offline());
@@ -285,17 +287,21 @@ impl App {
 
         // En-tête
         let head = Rect::from_min_size(area.min, vec2(area.width(), 66.0));
-        ui.painter().text(head.left_top() + vec2(28.0, 14.0), Align2::LEFT_TOP, "Captés en direct", bold(17.0), p.ink);
+        ui.painter().text(head.left_top() + vec2(28.0, 14.0), Align2::LEFT_TOP, t!("Captés en direct", "Heard directly", "Rechtstreeks gehoord"), bold(17.0), p.ink);
         let count = match direct.len() {
-            0 => "Aucune station pour l'instant".to_owned(),
-            1 => "1 station à portée".to_owned(),
-            n => format!("{n} stations à portée"),
+            0 => t!("Aucune station pour l'instant", "No station yet", "Nog geen station").to_owned(),
+            1 => t!("1 station à portée", "1 station in range", "1 station binnen bereik").to_owned(),
+            n => tf!("{n} stations à portée", "{n} stations in range", "{n} stations binnen bereik"),
         };
         ui.painter().text(head.left_top() + vec2(28.0, 38.0), Align2::LEFT_TOP, count, regular(12.5), p.muted);
         let corner = Rect::from_min_max(pos2(head.center().x - 40.0, head.top() + 14.0), head.max - vec2(28.0, 14.0));
         ui.scope_builder(UiBuilder::new().id_salt("test").max_rect(corner).layout(Layout::right_to_left(Align::Center)), |ui| {
-            let label = if running { "Test en cours…" } else { "Tester les liaisons" };
-            let tip = "Envoie un petit signal à chaque relais, qui répond en disant comment il vous a reçu.";
+            let label = if running { t!("Test en cours…", "Testing…", "Bezig met testen…") } else { t!("Tester les liaisons", "Test the links", "Verbindingen testen") };
+            let tip = t!(
+                "Envoie un petit signal à chaque relais, qui répond en disant comment il vous a reçu.",
+                "Sends a small signal to each repeater, which replies with how well it heard you.",
+                "Stuurt een klein signaal naar elke repeater, die antwoordt hoe goed hij je hoorde."
+            );
             if button(ui, &p, label, Look::Primary, online && !running && !relays.is_empty()).on_hover_text(tip).clicked() {
                 self.test_links(relays.clone());
             }
@@ -331,7 +337,11 @@ impl App {
             }
             painter.circle(at, 5.0, p.muted, Stroke::new(1.5, p.bg));
             let response = ui.interact(Rect::from_center_size(at, vec2(18.0, 18.0)), ui.scope_id().with(("other", key)), Sense::click());
-            if !placing && finish(ui, &p, response, Rect::from_center_size(at, vec2(18.0, 18.0)), name, true).on_hover_text(format!("{name}\nJoignable en passant par d'autres relais")).clicked() {
+            if !placing
+                && finish(ui, &p, response, Rect::from_center_size(at, vec2(18.0, 18.0)), name, true)
+                    .on_hover_text(tf!("{name}\nJoignable en passant par d'autres relais", "{name}\nReachable through other repeaters", "{name}\nBereikbaar via andere repeaters"))
+                    .clicked()
+            {
                 open = Some(*key);
             }
         }
@@ -343,7 +353,7 @@ impl App {
                 lower += if at.y > me.y { 1 } else { -1 };
                 self.link(&painter, me, at, &direct[*i], states[*i]);
             }
-            us(&painter, &p, me, "Vous", lower > 0);
+            us(&painter, &p, me, t!("Vous", "You", "Jij"), lower > 0);
         }
         for (i, at) in &spots {
             let at = view.project(rect, *at);
@@ -354,12 +364,16 @@ impl App {
             marker(&painter, &p, at, relay.kind, &relay.name, here.is_some_and(|me| me.y > at.y));
             let spot = Rect::from_center_size(at, vec2(34.0, 34.0));
             let response = ui.interact(spot, ui.scope_id().with(("relay", i)), Sense::click());
-            if !placing && finish(ui, &p, response, spot, &relay.name, true).on_hover_text("Ouvrir sa fiche").clicked() {
+            if !placing && finish(ui, &p, response, spot, &relay.name, true).on_hover_text(t!("Ouvrir sa fiche", "Open its page", "Pagina openen")).clicked() {
                 open = relay.key;
             }
         }
         if placing {
-            let text = "Cliquez à l'endroit où se trouve votre module pour voir vos liaisons. Cette position reste sur cet ordinateur.";
+            let text = t!(
+                "Cliquez à l'endroit où se trouve votre module pour voir vos liaisons. Cette position reste sur cet ordinateur.",
+                "Click where your module is to see your links. This position stays on this computer.",
+                "Klik waar je module staat om je verbindingen te zien. Deze positie blijft op deze computer."
+            );
             let text = ui.painter().layout(text.into(), medium(13.0), p.on_accent, rect.width() - 110.0);
             let card = Rect::from_min_size(rect.min + vec2(12.0, 12.0), text.size() + vec2(24.0, 18.0));
             ui.painter().rect_filled(card, 10.0, p.accent);
@@ -383,8 +397,8 @@ impl App {
             let spot = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -42.0), vec2(170.0, 30.0));
             let response = ui.interact(spot, ui.scope_id().with("place"), Sense::click());
             ui.painter().rect(spot, 9.0, if response.hovered() { p.hover } else { p.bg }, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
-            ui.painter().text(spot.center(), Align2::CENTER_CENTER, "Déplacer mon module", medium(12.5), p.ink);
-            if finish(ui, &p, response, spot, "Déplacer mon module", true).clicked() {
+            ui.painter().text(spot.center(), Align2::CENTER_CENTER, t!("Déplacer mon module", "Move my module", "Mijn module verplaatsen"), medium(12.5), p.ink);
+            if finish(ui, &p, response, spot, t!("Déplacer mon module", "Move my module", "Mijn module verplaatsen"), true).clicked() {
                 self.placing = true;
             }
         }
@@ -400,7 +414,14 @@ impl App {
                 if direct.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(28.0);
-                        ui.label(RichText::new("Les relais apparaissent ici dès que votre module les capte.").color(p.muted));
+                        ui.label(
+                            RichText::new(t!(
+                                "Les relais apparaissent ici dès que votre module les capte.",
+                                "Repeaters appear here as soon as your module hears them.",
+                                "Repeaters verschijnen hier zodra je module ze hoort."
+                            ))
+                            .color(p.muted),
+                        );
                     });
                 }
                 for (relay, hears) in direct.iter().zip(&states) {
@@ -421,10 +442,10 @@ impl App {
                     let below = top + name.size().y + 2.0;
                     ui.painter().galley(pos2(spot.left() + 28.0, top), name, p.ink);
                     if hidden {
-                        ui.painter().text(pos2(spot.left() + 28.0, below), Align2::LEFT_TOP, "Position non partagée", regular(12.0), p.muted);
+                        ui.painter().text(pos2(spot.left() + 28.0, below), Align2::LEFT_TOP, t!("Position non partagée", "Position not shared", "Positie niet gedeeld"), regular(12.0), p.muted);
                     }
                     let busy = relay.key.is_some_and(|k| self.testing(&k));
-                    let there = if busy { "en cours…".into() } else { hears_text(*hears).to_lowercase() };
+                    let there = if busy { t!("en cours…", "testing…", "bezig…").into() } else { hears_text(*hears).to_lowercase() };
                     let blue = match hears {
                         _ if busy => p.muted,
                         Hears::Yes(_) => p.sent,
@@ -432,14 +453,17 @@ impl App {
                         Hears::Unknown => p.muted,
                     };
                     let here = quality(relay.signal.rssi, relay.signal.snr).to_lowercase();
-                    for (dy, label, text, color) in [(-9.0, "RX", format!("Réception : {here}"), p.accent), (10.0, "TX", format!("Émission : {there}"), blue)] {
+                    for (dy, label, text, color) in [
+                        (-9.0, "RX", tf!("Réception : {here}", "Reception: {here}", "Ontvangst: {here}"), p.accent),
+                        (10.0, "TX", tf!("Émission : {there}", "Transmission: {there}", "Uitzending: {there}"), blue),
+                    ] {
                         let at = pos2(spot.left() + half, spot.center().y + dy);
                         if tags {
                             ui.painter().text(at, Align2::LEFT_CENTER, label, bold(12.0), color);
                         }
                         ui.painter().text(at + vec2(if tags { 26.0 } else { 0.0 }, 0.0), Align2::LEFT_CENTER, text, regular(13.0), p.ink);
                     }
-                    let label = format!("{}, réception : {here}, émission : {there}", relay.name);
+                    let label = tf!("{}, réception : {here}, émission : {there}", "{}, reception: {here}, transmission: {there}", "{}, ontvangst: {here}, uitzending: {there}", relay.name);
                     if finish(ui, &p, response, spot.shrink2(vec2(12.0, 2.0)), &label, relay.key.is_some()).clicked() {
                         open = relay.key;
                     }
@@ -454,13 +478,29 @@ impl App {
                         theme::mark(ui.painter(), &p, action.center(), theme::Mark::Waiting, time);
                         ui.ctx().request_repaint_after(Duration::from_millis(33));
                         let wait = ui.interact(action, ui.scope_id().with(("testing", &relay.name)), Sense::click());
-                        wait.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Test en cours"));
+                        wait.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t!("Test en cours", "Testing", "Test bezig")));
                         continue;
                     }
                     let id = ui.scope_id().with(("test", &relay.name));
                     let ready = online && !running;
-                    let response = theme::small_button(ui, &p, action, id, if busy { "En attente" } else { "Tester" }, &format!("Tester {}", relay.name), ready);
-                    let tip = if running { ONE_AT_A_TIME } else { "Envoie un petit signal à ce relais, qui répond en disant comment il vous a reçu." };
+                    let response = theme::small_button(
+                        ui,
+                        &p,
+                        action,
+                        id,
+                        if busy { t!("En attente", "Waiting", "Wacht") } else { t!("Tester", "Test", "Testen") },
+                        &tf!("Tester {}", "Test {}", "{} testen", relay.name),
+                        ready,
+                    );
+                    let tip = if running {
+                        one_at_a_time()
+                    } else {
+                        t!(
+                            "Envoie un petit signal à ce relais, qui répond en disant comment il vous a reçu.",
+                            "Sends a small signal to this repeater, which replies with how well it heard you.",
+                            "Stuurt een klein signaal naar deze repeater, die antwoordt hoe goed hij je hoorde."
+                        )
+                    };
                     if response.on_hover_text(tip).clicked() && ready {
                         test = relay.key;
                     }

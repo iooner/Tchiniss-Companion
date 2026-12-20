@@ -28,12 +28,26 @@ pub fn locate(ctx: eframe::egui::Context) -> Receiver<Answer> {
 
 #[cfg(not(target_os = "macos"))]
 fn ask() -> Answer {
-    Err("La position de l'ordinateur n'est pas disponible sur ce système.".into())
+    Err(t!(
+        "La position de l'ordinateur n'est pas disponible sur ce système.",
+        "The computer's position is not available on this system.",
+        "De positie van de computer is niet beschikbaar op dit systeem."
+    )
+    .into())
 }
 
 #[cfg(target_os = "macos")]
 fn ask() -> Answer {
-    mac::run_helper("--locate").map_err(|_| "La recherche de position n'a pas pu démarrer. Cliquez plutôt sur la carte.".to_owned()).and_then(|text| read(&text))
+    mac::run_helper("--locate")
+        .map_err(|_| {
+            t!(
+                "La recherche de position n'a pas pu démarrer. Cliquez plutôt sur la carte.",
+                "The position search could not start. Click on the map instead.",
+                "Het zoeken naar de positie kon niet starten. Klik in plaats daarvan op de kaart."
+            )
+            .to_owned()
+        })
+        .and_then(|text| read(&text))
 }
 
 /// Réponse de l'application auxiliaire : « lat lon rayon », ou un mot en cas d'échec.
@@ -42,11 +56,24 @@ fn read(text: &str) -> Answer {
     let numbers: Vec<f64> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
     match (numbers[..].as_ref(), text.trim()) {
         ([lat, lon, within], _) if lat.abs() <= 90.0 && lon.abs() <= 180.0 => Ok(Place { at: (*lat, *lon), within: *within }),
-        (_, "refus") => {
-            Err("macOS n'autorise pas Tchiniss Companion à connaître votre position. Vous pouvez l'autoriser dans Réglages Système, Confidentialité et sécurité, Service de localisation.".into())
-        }
-        (_, "coupe") => Err("Le service de localisation de ce Mac est désactivé. Vous pouvez l'activer dans Réglages Système, Confidentialité et sécurité.".into()),
-        _ => Err("Votre ordinateur n'a pas trouvé sa position. Cliquez plutôt sur la carte.".into()),
+        (_, "refus") => Err(t!(
+            "macOS n'autorise pas Tchiniss Companion à connaître votre position. Vous pouvez l'autoriser dans Réglages Système, Confidentialité et sécurité, Service de localisation.",
+            "macOS does not allow Tchiniss Companion to know your position. You can allow it in System Settings, Privacy & Security, Location Services.",
+            "macOS staat Tchiniss Companion niet toe om je positie te kennen. Je kunt dit toestaan in Systeeminstellingen, Privacy en beveiliging, Locatievoorzieningen."
+        )
+        .into()),
+        (_, "coupe") => Err(t!(
+            "Le service de localisation de ce Mac est désactivé. Vous pouvez l'activer dans Réglages Système, Confidentialité et sécurité.",
+            "Location Services are turned off on this Mac. You can turn them on in System Settings, Privacy & Security.",
+            "Locatievoorzieningen staan uit op deze Mac. Je kunt ze inschakelen in Systeeminstellingen, Privacy en beveiliging."
+        )
+        .into()),
+        _ => Err(t!(
+            "Votre ordinateur n'a pas trouvé sa position. Cliquez plutôt sur la carte.",
+            "Your computer could not find its position. Click on the map instead.",
+            "Je computer kon zijn positie niet vinden. Klik in plaats daarvan op de kaart."
+        )
+        .into()),
     }
 }
 
@@ -55,6 +82,7 @@ pub use mac::{answer_for_parent, run_helper};
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use crate::lang::Lang;
     use objc2::encode::{Encode, Encoding};
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::AnyObject;
@@ -82,7 +110,13 @@ mod mac {
         const ENCODING: Encoding = Encoding::Struct("CLLocationCoordinate2D", &[f64::ENCODING, f64::ENCODING]);
     }
 
-    fn plist() -> String {
+    /// Le texte que macOS montre avec sa question, dans l'une ou l'autre langue.
+    fn plist(lang: Lang) -> String {
+        let reason = match lang {
+            Lang::French => "Pour placer votre module MeshCore sur la carte.",
+            Lang::English => "To place your MeshCore module on the map.",
+            Lang::Dutch => "Om je MeshCore-module op de kaart te zetten.",
+        };
         format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -93,8 +127,8 @@ mod mac {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>{VERSION}</string>
 <key>LSUIElement</key><true/>
-<key>NSLocationUsageDescription</key><string>Pour placer votre module MeshCore sur la carte.</string>
-<key>NSLocationWhenInUseUsageDescription</key><string>Pour placer votre module MeshCore sur la carte.</string>
+<key>NSLocationUsageDescription</key><string>{reason}</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>{reason}</string>
 </dict></plist>
 "#
         )
@@ -103,7 +137,8 @@ mod mac {
     fn helper(folder: &Path) -> Result<PathBuf> {
         let app = folder.join("Tchiniss Companion.app");
         let info = app.join("Contents/Info.plist");
-        if std::fs::read_to_string(&info).is_ok_and(|text| text == plist()) {
+        // Changer de langue ne le refait pas : l'autorisation déjà donnée reste valable.
+        if std::fs::read_to_string(&info).is_ok_and(|text| Lang::ALL.iter().any(|(lang, ..)| text == plist(*lang))) {
             return Ok(app);
         }
         let programs = app.join("Contents/MacOS");
@@ -112,7 +147,7 @@ mod mac {
         let program = programs.join("companion-position");
         std::fs::write(&program, std::fs::read(std::env::current_exe()?)?)?;
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        std::fs::write(&info, plist())?;
+        std::fs::write(&info, plist(crate::lang::get()))?;
         let signed = Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app).output()?;
         if !signed.status.success() {
             // Sans ce fichier, la prochaine demande recommencera la préparation.

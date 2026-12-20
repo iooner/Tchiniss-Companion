@@ -2,3 +2,5 @@
 /dist/
 /shots/
 .DS_Store
+# Les sauvegardes de l'application contiennent des messages privés.
+Tchiniss Companion*.json

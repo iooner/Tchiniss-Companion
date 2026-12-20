@@ -93,7 +93,9 @@ pub fn navigate(ui: &mut Ui, rect: Rect, view: &mut View, wheel: bool) -> Respon
 /// Boutons de zoom et mention obligatoire. Renvoie `true` s'il faut recadrer.
 pub fn controls(ui: &mut Ui, p: &Palette, rect: Rect, view: &mut View, offline: bool) -> bool {
     let mut again = false;
-    for (i, (sign, label)) in [("+", "Agrandir"), ("–", "Réduire"), ("", "Tout voir")].into_iter().enumerate() {
+    for (i, (sign, label)) in
+        [("+", t!("Agrandir", "Zoom in", "Inzoomen")), ("–", t!("Réduire", "Zoom out", "Uitzoomen")), ("", t!("Tout voir", "Show everything", "Alles tonen"))].into_iter().enumerate()
+    {
         let spot = Rect::from_min_size(rect.right_top() + vec2(-44.0, 12.0 + 36.0 * i as f32), vec2(32.0, 32.0));
         let response = ui.interact(spot, ui.scope_id().with(label), Sense::click());
         ui.painter().rect(spot, 9.0, if response.hovered() { p.hover } else { p.bg }, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
@@ -115,16 +117,22 @@ pub fn controls(ui: &mut Ui, p: &Palette, rect: Rect, view: &mut View, offline: 
             }
         }
     }
-    let credit = ui.painter().layout_no_wrap("© Contributeurs OpenStreetMap".into(), regular(10.5), p.muted);
+    let credit = ui.painter().layout_no_wrap(t!("© Contributeurs OpenStreetMap", "© OpenStreetMap contributors", "© OpenStreetMap-bijdragers").into(), regular(10.5), p.muted);
     let spot = Rect::from_min_size(rect.right_bottom() - credit.size() - vec2(14.0, 8.0), credit.size() + vec2(10.0, 4.0));
     ui.painter().rect_filled(spot, 4.0, p.bg.gamma_multiply(0.85));
     ui.painter().galley(spot.min + vec2(5.0, 2.0), credit, p.muted);
     let response = ui.interact(spot, ui.scope_id().with("credit"), Sense::click());
-    if crate::theme::finish(ui, p, response, spot, "Contributeurs OpenStreetMap", true).clicked() {
+    if crate::theme::finish(ui, p, response, spot, t!("Contributeurs OpenStreetMap", "OpenStreetMap contributors", "OpenStreetMap-bijdragers"), true).clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.openstreetmap.org/copyright"));
     }
     if offline {
-        ui.painter().text(pos2(rect.left() + 12.0, rect.bottom() - 10.0), Align2::LEFT_BOTTOM, "Fond de carte indisponible sans internet", medium(12.0), p.warn);
+        ui.painter().text(
+            pos2(rect.left() + 12.0, rect.bottom() - 10.0),
+            Align2::LEFT_BOTTOM,
+            t!("Fond de carte indisponible sans internet", "Map background unavailable without internet", "Kaartachtergrond niet beschikbaar zonder internet"),
+            medium(12.0),
+            p.warn,
+        );
     }
     again
 }
@@ -246,8 +254,7 @@ impl Tiles {
 }
 
 fn download(work: &(Mutex<Work>, Condvar), done: &mpsc::Sender<(Id, Option<ColorImage>)>, ctx: &egui::Context) {
-    // Un nom d'application générique : rien sur la personne ni sur son module n'est transmis.
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).user_agent(concat!("meshcore-desktop-companion/", env!("CARGO_PKG_VERSION"))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).user_agent(crate::USER_AGENT).build().into();
     loop {
         let id = {
             let Ok(mut held) = work.0.lock() else { return };

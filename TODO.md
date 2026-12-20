@@ -1,8 +1,43 @@
 # À faire
 
-- [ ] Essai complet avec un vrai module : envoi d'un message, test d'un relais, position
-- [ ] Demander la mise à jour de la géolocalisation au lancement de l'app
+## À essayer avec un vrai module
+
+- [ ] Remettre les contacts d'une sauvegarde dans le module
+- [ ] Renvoyer un message privé par un nouveau chemin
+
+## Module et relais
+
+- [ ] Configurer et piloter à distance, seulement si la personne l'active (opt-in)
+- [ ] Enregistrer le mot de passe de son relais pour le configurer dans l'app
+- [ ] Bouton de synchronisation de l'horloge, et synchronisation automatique au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app met l'horloge à l'heure à chaque connexion.
+- [ ] Mettre à jour le micrologiciel du module Companion et du relais
+- [ ] Sauvegarder aussi les canaux du module
+- [ ] Historique des tests de chaque relais, pour comparer les positions d'antenne
+
+## Messages
+
 - [ ] Notifications de message privé
 - [ ] Ajouter et partager des canaux par QR code
-- [ ] Historique des tests de chaque relais, pour comparer les positions d'antenne
-- [ ] Version anglaise
+
+## Application
+
+- [ ] Logo près de l'horloge, sur Windows et macOS
+- [ ] Signer l'app pour macOS et Windows
+- [ ] Installeur pour macOS et Windows
+- [ ] Installer la mise à jour sans passer par le navigateur, avec vérification par une clé de signature
+- [ ] Télémétrie de l'app (« call home »). À prévoir avec un accord demandé d'abord et la liste de ce qui est envoyé : clé publique du module, version, système et langue. Jamais de message ni de position.
+
+# Fait
+
+- [x] Essai avec un vrai module
+- [x] Signaler une nouvelle version publiée sur GitHub et la télécharger au clic
+- [x] Licence MIT
+- [x] Renvoyer un message privé en cherchant un nouveau chemin
+- [x] Version néerlandaise, à faire relire
+- [x] Version anglaise
+- [x] Sauvegarder et restaurer les données de l'application, contacts compris
+- [x] Demander la mise à jour de la géolocalisation au lancement de l'app
+- [x] Ajouter un contact avec son lien MeshCore ou sa clé
+- [x] Fiche au clic sur un nom ou sur une étape d'un message
+- [x] Derniers relais empruntés, sur la fiche complète
+- [x] Choisir l'apparence : jour, nuit ou comme l'ordinateur

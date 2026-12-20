@@ -2,7 +2,9 @@
 
 Une application de bureau simple pour discuter sur un réseau [MeshCore](https://github.com/meshcore-dev/MeshCore) avec un module « Companion » relié en Bluetooth.
 
-*A clean desktop companion for MeshCore radios over Bluetooth LE, written in Rust. The interface is in French.*
+*A clean desktop companion for MeshCore radios over Bluetooth LE, written in Rust. The interface is in English, French and Dutch, and you can switch at any time.*
+
+*Een eenvoudige desktop-app voor MeshCore-modules via bluetooth. De app is beschikbaar in het Nederlands, Frans en Engels.*
 
 ![Carte des relais captés en direct autour de Liège](docs/carte.png)
 
@@ -12,9 +14,16 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 
 - Trouve le module, demande son code PIN, puis se reconnecte seule.
 - Envoie et reçoit des messages privés et des messages de canal, avec leur état : en attente, passé, sans confirmation ou non envoyé.
+- Renvoie un message privé resté sans confirmation en cherchant un nouveau chemin.
 - Montre par quels relais un message est passé.
+- Ouvre la fiche d'une personne en cliquant sur son nom, et celle d'un relais en cliquant sur une étape du parcours. Si son annonce a été entendue, la personne peut être ajoutée aux contacts d'ici.
 - Affiche les relais captés en direct, sur une carte, et teste chaque liaison en **réception (RX)** et en **émission (TX)**.
-- Règle le nom, le code PIN et la position du module.
+- Montre, sur la fiche complète d'un contact, les derniers relais par lesquels il est passé.
+- Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation.
+- Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
+- Sauvegarde les conversations, les contacts et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts peuvent aussi être remis dans un module remplacé ou réinitialisé.
+- Signale une nouvelle version et propose de la télécharger.
+- Parle français, néerlandais et anglais.
 - Propose un mode démo, « Essayer sans module », qui ne demande aucun matériel.
 
 ## En images
@@ -27,7 +36,7 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 | --- | --- |
 | ![Fiche d'un relais avec sa position et son signal](docs/relais.png) | ![Nom et position du module](docs/module.png) |
 
-L'application suit le thème clair ou sombre de l'ordinateur.
+Une petite barre, en bas de la fenêtre, permet de choisir la langue et l'apparence : jour, nuit ou comme l'ordinateur. Son bouton central ouvre la sauvegarde.
 
 ![Carte en thème sombre](docs/carte-sombre.png)
 
@@ -60,12 +69,14 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
 
 ## Vie privée
 
-- Les conversations restent sur l'ordinateur. Elles y sont enregistrées **en clair**, dans un dossier réservé à votre compte :
+- Les conversations, une copie des contacts du module, les signaux relevés et vos réglages restent sur l'ordinateur. Ils y sont enregistrés **en clair**, dans un dossier réservé à votre compte :
   - macOS : `~/Library/Application Support/Tchiniss Companion`
   - Linux : `~/.local/share/Tchiniss Companion`
   - Windows : `%APPDATA%\Tchiniss Companion`
-- La seule connexion à internet sert à charger le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée. Les images sont gardées 30 jours.
-- La position de l'ordinateur n'est demandée que si vous cliquez sur le bouton prévu. Elle n'est envoyée au module que si vous l'enregistrez.
+- Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts. Les canaux et la clé privée du module n'y sont pas.
+- Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
+- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement puis toutes les 12 heures, elle demande aussi à GitHub le numéro de la dernière version. Aucun message, contact ni position du module n'est envoyé.
+- La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
 - Le module ne joint sa position à ses annonces que si vous activez ce partage.
 
 ## Développement
@@ -80,6 +91,8 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.0` après `v1.0.0`. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
+
 ### Organisation du code
 
 | Fichier | Rôle |
@@ -88,12 +101,16 @@ Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, p
 | `src/session.rs` | Dialogue avec le module, une commande à la fois |
 | `src/ble.rs` | Recherche, connexion et reconnexion Bluetooth |
 | `src/trace.rs` | Parcours des messages |
+| `src/card.rs` | Lecture des liens de contact |
+| `src/lang.rs` | Français, anglais et néerlandais : `t!("Bonjour", "Hello", "Hallo")` |
 | `src/sim.rs` | Module simulé, pour la démo et les tests |
 | `src/map.rs` | Fond de carte |
 | `src/store.rs` | Enregistrement des conversations |
+| `src/backup.rs` | Fichier de sauvegarde |
+| `src/update.rs` | Recherche d'une nouvelle version sur GitHub |
 | `src/ui.rs`, `src/ui/` | Écrans |
 
-Options utiles : `--demo` ouvre le module simulé, et `--demo --view map --screenshot image.png` enregistre un écran puis quitte. `TCHINISS_DATA` change le dossier des données.
+Options utiles : `--demo` ouvre le module simulé, et `--demo --view map --screenshot image.png` enregistre un écran puis quitte. `--lang fr`, `--lang en` ou `--lang nl` impose la langue. `TCHINISS_DATA` change le dossier des données.
 
 ## À venir
 
@@ -103,6 +120,7 @@ Les prochaines améliorations sont dans [TODO.md](TODO.md).
 
 Crafted with ❤️ in 🇧🇪 by [iooner](https://iooner.io) @ [Liège Hackerspace](https://lghs.be)
 
+- Licence : [MIT](LICENSE).
 - Protocole : [MeshCore](https://github.com/meshcore-dev/MeshCore). Cette application est indépendante et n'est pas un produit officiel du projet.
 - Carte : © les contributeurs d'[OpenStreetMap](https://www.openstreetmap.org/copyright).
 - Police : [Inter](https://github.com/rsms/inter), sous licence SIL Open Font License 1.1, dont le texte est dans `assets/Inter-OFL.txt`.

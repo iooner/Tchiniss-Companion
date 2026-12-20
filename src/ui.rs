@@ -1,11 +1,17 @@
 //! Les écrans : connexion, messages, voisins, module.
 
 pub mod about;
+mod add;
+mod backup;
 mod detail;
 mod links;
 mod place;
+mod prefs;
+mod sheet;
+mod update;
 
 use crate::ble;
+use crate::lang::Lang;
 use crate::protocol::{hex, text_limit, Contact, DeviceInfo, Key, NodeKind, Packet, SelfInfo};
 use crate::session::{now, Command, Event, Phase};
 use crate::store::{channel_conv, direct_conv, Conv, Heard, History, KnownModule, Message, Status, Store, Via};
@@ -69,7 +75,7 @@ impl Live {
     fn conv_name(&self, conv: &str) -> String {
         match conv.strip_prefix('#') {
             Some(channel) => channel.to_owned(),
-            None => self.node_of(conv).map(|n| n.contact.name.clone()).unwrap_or_else(|| format!("Inconnu {}", &conv[1..conv.len().min(9)])),
+            None => self.node_of(conv).map(|n| n.contact.name.clone()).unwrap_or_else(|| tf!("Inconnu {}", "Unknown {}", "Onbekend {}", &conv[1..conv.len().min(9)])),
         }
     }
 }
@@ -140,6 +146,8 @@ pub struct App {
     trace: Trace,
     /// Message dont le détail est affiché.
     detail: Option<u64>,
+    /// Fiches ouvertes l'une depuis l'autre ; la dernière est affichée.
+    sheet: Vec<sheet::Who>,
 
     tiles: crate::map::Tiles,
     map_view: Option<crate::map::View>,
@@ -150,6 +158,16 @@ pub struct App {
     probe_count: u32,
     place: place::Placing,
     to_test: std::collections::VecDeque<Key>,
+    /// Proposer la position de l'ordinateur, une fois par lancement.
+    offer_place: bool,
+    offered: bool,
+    adding: Option<add::Adding>,
+    /// Contact confié au module, dont on attend qu'il l'accepte.
+    added: Option<Key>,
+    backup: Option<backup::Step>,
+    news: update::News,
+    /// L'apparence vient d'être reprise d'une sauvegarde.
+    new_shade: bool,
 
     /// Le programme et sa date au lancement, pour signaler qu'il a été remplacé depuis.
     program: Option<(std::path::PathBuf, std::time::SystemTime)>,
@@ -166,9 +184,11 @@ impl App {
         theme::install(ctx);
         #[cfg(all(target_os = "macos", not(test)))]
         crate::mac_about::install();
-        if let Some(theme) = options.theme {
-            ctx.set_theme(theme);
-        }
+        // Une image de contrôle ne doit ni montrer les conversations, ni toucher au Bluetooth.
+        let private = options.private();
+        let mut store = if private { Store::default() } else { Store::load() };
+        crate::lang::set(options.lang.or(store.lang).unwrap_or_else(crate::lang::Lang::of_computer));
+        ctx.set_theme(options.theme.map_or(store.shade.preference(), Into::into));
         let (events, rx) = mpsc::channel();
         let repaint = ctx.clone();
         let events = std::sync::Mutex::new(events);
@@ -178,16 +198,7 @@ impl App {
             }
             repaint.request_repaint();
         }));
-        // Une image de contrôle ne doit ni montrer les conversations, ni toucher au Bluetooth.
-        let private = options.private();
-        let mut store = if private { Store::default() } else { Store::load() };
-        for message in store.modules.values_mut().flat_map(|h| &mut h.messages) {
-            match message.status {
-                Status::Sending => message.status = Status::Failed,
-                Status::Sent if !message.tags.is_empty() => message.status = Status::Unconfirmed,
-                _ => {}
-            }
-        }
+        store.settle();
         if options.screenshot.is_some() {
             // Une fenêtre jamais dessinée (écran verrouillé, par exemple) n'appelle plus rien : ce fil le signale à sa place.
             let _ = std::thread::Builder::new().name("garde".into()).spawn(|| {
@@ -222,6 +233,7 @@ impl App {
             toast: None,
             trace: Trace::default(),
             detail: None,
+            sheet: vec![],
             tiles: Default::default(),
             map_view: None,
             node_view: None,
@@ -230,6 +242,13 @@ impl App {
             probe_count: 0,
             place: Default::default(),
             to_test: Default::default(),
+            offer_place: false,
+            offered: false,
+            adding: None,
+            added: None,
+            backup: None,
+            news: update::News { watch: (!private && !cfg!(test)).then(|| crate::update::watch(ctx.clone())), ..Default::default() },
+            new_shade: false,
             program: crate::origin().and_then(|exe| built_at(&exe).map(|t| (exe, t))).filter(|_| !private),
             outdated: false,
             frames: 0,
@@ -279,6 +298,12 @@ impl App {
         self.store.modules.get(&hex(&live.me.as_ref()?.key))
     }
 
+    fn conv_name(&self, conv: &str) -> String {
+        let live = self.live.as_ref();
+        let known = live.filter(|l| conv.starts_with('#') || l.node_of(conv).is_some()).map(|l| l.conv_name(conv));
+        known.or_else(|| self.history_ref()?.name_of(conv).map(str::to_owned)).or_else(|| Some(live?.conv_name(conv))).unwrap_or_default()
+    }
+
     fn touch(&mut self) {
         self.unsaved_since.get_or_insert_with(Instant::now);
     }
@@ -289,7 +314,11 @@ impl App {
             return;
         }
         if self.store.save().is_err() {
-            self.say("Les conversations n'ont pas pu être enregistrées sur cet ordinateur.");
+            self.say(t!(
+                "Les conversations n'ont pas pu être enregistrées sur cet ordinateur.",
+                "The conversations could not be saved on this computer.",
+                "De gesprekken konden niet op deze computer worden opgeslagen."
+            ));
         }
     }
 
@@ -307,6 +336,10 @@ impl App {
                 }
                 if phase == Phase::Idle && self.phase == Phase::Scanning {
                     self.searched = true;
+                }
+                if phase == Phase::Ready && !std::mem::replace(&mut self.offered, true) {
+                    let real = self.live.as_ref().is_some_and(|l| !l.demo);
+                    self.offer_place = crate::geoloc::AVAILABLE && real && !self.store.no_place_offer;
                 }
                 self.phase = phase;
             }
@@ -346,12 +379,17 @@ impl App {
             Event::Closed(why) => {
                 self.fail_pending();
                 self.live = None;
-                self.detail = None;
+                (self.detail, self.adding, self.added) = (None, None, None);
+                self.sheet.clear();
+                self.offer_place = false;
                 self.phase = Phase::Idle;
                 self.error = why;
                 self.save();
             }
-            Event::Notice(text) => self.say(text),
+            Event::Notice(text) => {
+                self.refill_stopped(&text);
+                self.say(text);
+            }
             Event::Sent { msg, tag, timeout_ms, flood } => {
                 if tag.is_some() {
                     let wait = Duration::from_millis(timeout_ms as u64 * 3 / 2 + 2000);
@@ -402,6 +440,17 @@ impl App {
             Event::TestSent { tag, timeout_ms } => self.probe_sent(tag, timeout_ms),
             Event::LinkTested { tag, snr } => self.probe_answered(tag, snr),
             Event::TestRefused => self.stop_tests(),
+            Event::Contact { contact, saved } => {
+                self.on_module_event(Event::Contact { contact: contact.clone(), saved });
+                if saved {
+                    self.show_added(&contact);
+                    // Pendant la lecture de la liste, on attend qu'elle soit complète.
+                    if self.live.as_ref().is_some_and(|l| l.expected == 0) {
+                        self.remember_contacts();
+                    }
+                    self.refill_next(&contact.key);
+                }
+            }
             other => self.on_module_event(other),
         }
     }
@@ -440,6 +489,8 @@ impl App {
             Event::ContactsDone => {
                 live.expected = 0;
                 live.nodes.retain(|n| n.fresh || !n.saved);
+                self.remember_contacts();
+                self.recall();
             }
             Event::Channel { index, name, secret } => {
                 live.secrets.insert(name.clone(), secret);
@@ -448,7 +499,11 @@ impl App {
                     None => live.channels.push((index, name)),
                 }
             }
-            Event::ContactRemoved(key) => live.nodes.retain(|n| n.contact.key != key),
+            Event::ContactRemoved(key) => {
+                live.nodes.retain(|n| n.contact.key != key);
+                self.remember_contacts();
+                self.recall();
+            }
             Event::PinChanged(pin) => {
                 if let Some(device) = &mut live.device {
                     device.pin = Some(pin);
@@ -474,6 +529,7 @@ impl App {
             }
             return;
         };
+        self.learn(&packet);
         let mut trace = std::mem::take(&mut self.trace);
         let source = self.probe_heard(&packet).or_else(|| packet.direct_source());
         let completed = self.history().is_some_and(|history| {
@@ -562,7 +618,7 @@ impl App {
             }
             None => {
                 self.update_message(id, |m| m.status = Status::Failed);
-                self.say("Ce destinataire n'est plus enregistré sur le module.");
+                self.say(t!("Ce destinataire n'est plus enregistré sur le module.", "This recipient is no longer saved on the module.", "Deze ontvanger staat niet meer in de module."));
             }
         }
     }
@@ -596,12 +652,32 @@ impl App {
                 ui.add_space(12.0);
                 match self.phase {
                     Phase::Connecting => {
-                        self.headline(ui, &format!("Connexion à {}", self.target), "Gardez le module allumé et à proximité.");
+                        self.headline(
+                            ui,
+                            &tf!("Connexion à {}", "Connecting to {}", "Verbinden met {}", self.target),
+                            t!("Gardez le module allumé et à proximité.", "Keep the module on and close by.", "Laat de module aan en hou hem dichtbij."),
+                        );
                         self.cancel_button(ui);
                     }
                     Phase::Pairing => {
-                        self.headline(ui, "Entrez le code PIN", "Votre ordinateur vous demande le code à 6 chiffres du module. Il est affiché sur son écran. S'il n'a pas d'écran, essayez 123456.");
-                        ui.label(RichText::new("Si ce module est déjà appairé, la connexion se fait toute seule.").color(p.muted).size(13.0));
+                        self.headline(
+                            ui,
+                            t!("Entrez le code PIN", "Enter the PIN code", "Voer de pincode in"),
+                            t!(
+                                "Votre ordinateur vous demande le code à 6 chiffres du module. Il est affiché sur son écran. S'il n'a pas d'écran, essayez 123456.",
+                                "Your computer is asking for the module's 6-digit code. It is shown on the module's screen. If it has no screen, try 123456.",
+                                "Je computer vraagt de 6-cijferige code van de module. Die staat op het scherm van de module. Heeft hij geen scherm, probeer dan 123456."
+                            ),
+                        );
+                        ui.label(
+                            RichText::new(t!(
+                                "Si ce module est déjà appairé, la connexion se fait toute seule.",
+                                "If this module is already paired, it connects on its own.",
+                                "Is deze module al gekoppeld, dan verbindt hij vanzelf."
+                            ))
+                            .color(p.muted)
+                            .size(13.0),
+                        );
                         ui.add_space(8.0);
                         self.cancel_button(ui);
                     }
@@ -620,7 +696,7 @@ impl App {
     }
 
     fn cancel_button(&mut self, ui: &mut Ui) {
-        if button(ui, &self.p, "Annuler", Look::Quiet, true).clicked() {
+        if button(ui, &self.p, t!("Annuler", "Cancel", "Annuleren"), Look::Quiet, true).clicked() {
             self.send(Command::Disconnect);
         }
     }
@@ -629,9 +705,17 @@ impl App {
         let p = self.p;
         let scanning = self.phase == Phase::Scanning;
         if scanning {
-            self.headline(ui, "Recherche en cours", "Allumez votre module MeshCore et gardez-le à proximité.");
+            self.headline(
+                ui,
+                t!("Recherche en cours", "Searching", "Bezig met zoeken"),
+                t!("Allumez votre module MeshCore et gardez-le à proximité.", "Turn on your MeshCore module and keep it close by.", "Zet je MeshCore-module aan en hou hem dichtbij."),
+            );
         } else {
-            self.headline(ui, "Connectez votre module", "Allumez votre module MeshCore et gardez-le à proximité.");
+            self.headline(
+                ui,
+                t!("Connectez votre module", "Connect your module", "Verbind je module"),
+                t!("Allumez votre module MeshCore et gardez-le à proximité.", "Turn on your MeshCore module and keep it close by.", "Zet je MeshCore-module aan en hou hem dichtbij."),
+            );
         }
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(p.warn).size(13.5));
@@ -646,8 +730,8 @@ impl App {
             let name = ui.painter().layout(found.name.clone(), medium(14.5), p.ink, rect.width() - 190.0);
             ui.painter().galley(pos2(rect.left() + 60.0, rect.center().y - name.size().y / 2.0), name, p.ink);
             theme::signal_bars(ui.painter(), &p, pos2(rect.right() - 112.0, rect.center().y + 6.0), theme::bluetooth_level(found.rssi));
-            ui.painter().text(rect.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, "Connecter", medium(13.5), p.accent);
-            if finish(ui, &p, response, rect, &format!("Connecter {}", found.name), true).clicked() {
+            ui.painter().text(rect.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, t!("Connecter", "Connect", "Verbinden"), medium(13.5), p.accent);
+            if finish(ui, &p, response, rect, &tf!("Connecter {}", "Connect {}", "Verbinden met {}", found.name), true).clicked() {
                 chosen = Some((found.id.clone(), found.name.clone()));
             }
         }
@@ -655,29 +739,37 @@ impl App {
             ui.add_space(10.0);
         }
         if scanning {
-            if button(ui, &p, "Arrêter la recherche", Look::Quiet, true).clicked() {
+            if button(ui, &p, t!("Arrêter la recherche", "Stop searching", "Stoppen met zoeken"), Look::Quiet, true).clicked() {
                 self.send(Command::StopScan);
             }
         } else {
             if self.searched && self.found.is_empty() && self.error.is_none() {
-                ui.label(RichText::new("Aucun module trouvé. Vérifiez qu'il est allumé et qu'aucun téléphone n'y est déjà connecté.").color(p.warn).size(13.5));
+                ui.label(
+                    RichText::new(t!(
+                        "Aucun module trouvé. Vérifiez qu'il est allumé et qu'aucun téléphone n'y est déjà connecté.",
+                        "No module found. Check that it is on and that no phone is already connected to it.",
+                        "Geen module gevonden. Controleer of hij aan staat en niet al met een telefoon verbonden is."
+                    ))
+                    .color(p.warn)
+                    .size(13.5),
+                );
                 ui.add_space(14.0);
             }
             if let Some(last) = self.store.last.clone() {
-                if button(ui, &p, &format!("Reconnecter {}", last.name), Look::Primary, true).clicked() {
+                if button(ui, &p, &tf!("Reconnecter {}", "Reconnect {}", "Opnieuw verbinden met {}", last.name), Look::Primary, true).clicked() {
                     chosen = Some((last.id, last.name));
                 }
-                if button(ui, &p, "Rechercher un autre module", Look::Quiet, true).clicked() {
+                if button(ui, &p, t!("Rechercher un autre module", "Search for another module", "Een andere module zoeken"), Look::Quiet, true).clicked() {
                     self.start_scan();
                 }
             } else {
-                let label = if self.searched { "Rechercher à nouveau" } else { "Rechercher mon module" };
+                let label = if self.searched { t!("Rechercher à nouveau", "Search again", "Opnieuw zoeken") } else { t!("Rechercher mon module", "Search for my module", "Mijn module zoeken") };
                 if button(ui, &p, label, Look::Primary, true).clicked() {
                     self.start_scan();
                 }
             }
             ui.add_space(14.0);
-            if button(ui, &p, "Essayer sans module", Look::Link, true).clicked() {
+            if button(ui, &p, t!("Essayer sans module", "Try without a module", "Proberen zonder module"), Look::Link, true).clicked() {
                 self.error = None;
                 self.send(Command::Demo);
             }
@@ -701,7 +793,17 @@ impl App {
         let p = self.p;
         self.module_card(ui);
         if self.outdated {
-            let text = ui.painter().layout("Une version plus récente est prête. Fermez puis rouvrez l'application pour en profiter.".into(), medium(12.5), p.warn, SIDE - 40.0);
+            let text = ui.painter().layout(
+                t!(
+                    "Une version plus récente est prête. Fermez puis rouvrez l'application pour en profiter.",
+                    "A newer version is ready. Close and reopen the app to use it.",
+                    "Er staat een nieuwere versie klaar. Sluit de app en open ze opnieuw om ze te gebruiken."
+                )
+                .into(),
+                medium(12.5),
+                p.warn,
+                SIDE - 40.0,
+            );
             let (rect, response) = ui.allocate_exact_size(vec2(SIDE, text.size().y + 6.0), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.text()));
             ui.painter().galley(rect.min + vec2(20.0, 0.0), text.clone(), p.warn);
@@ -720,13 +822,15 @@ impl App {
         let p = self.p;
         let Some(live) = &self.live else { return };
         let (line, color) = match self.phase {
-            Phase::Reconnecting => ("Reconnexion…".to_owned(), p.warn),
-            Phase::Syncing if live.expected > 0 => (format!("Lecture des voisins, {} sur {}", live.nodes.iter().filter(|n| n.fresh).count(), live.expected), p.muted),
-            Phase::Syncing => ("Synchronisation…".to_owned(), p.muted),
+            Phase::Reconnecting => (t!("Reconnexion…", "Reconnecting…", "Opnieuw verbinden…").to_owned(), p.warn),
+            Phase::Syncing if live.expected > 0 => {
+                (tf!("Lecture des voisins, {} sur {}", "Reading nodes, {} of {}", "Nodes lezen, {} van {}", live.nodes.iter().filter(|n| n.fresh && n.saved).count(), live.expected), p.muted)
+            }
+            Phase::Syncing => (t!("Synchronisation…", "Syncing…", "Synchroniseren…").to_owned(), p.muted),
             _ => {
-                let state = if live.demo { "Démo, module simulé" } else { "Connecté" };
+                let state = if live.demo { t!("Démo, module simulé", "Demo, simulated module", "Demo, gesimuleerde module") } else { t!("Connecté", "Connected", "Verbonden") };
                 match live.battery.and_then(|b| charge(b.0)) {
-                    Some(percent) => (format!("{state} · {percent} %"), p.muted),
+                    Some(percent) => (tf!("{state} · {percent} %", "{state} · {percent}%", "{state} · {percent}%"), p.muted),
                     None => (state.to_owned(), p.muted),
                 }
             }
@@ -745,7 +849,10 @@ impl App {
         ui.painter().galley(pos2(rect.left() + 42.0, rect.top() + 13.0), name, p.ink);
         ui.painter().galley(pos2(rect.left() + 42.0, below), line, color);
         theme::chevron(ui.painter(), rect.right_center() - vec2(26.0, 0.0), p.muted);
-        if finish(ui, &p, response, rect.shrink2(vec2(8.0, 5.0)), "Mon module", true).on_hover_text("Voir mon module").clicked() {
+        if finish(ui, &p, response, rect.shrink2(vec2(8.0, 5.0)), t!("Mon module", "My module", "Mijn module"), true)
+            .on_hover_text(t!("Voir mon module", "View my module", "Mijn module bekijken"))
+            .clicked()
+        {
             self.pane = Pane::Module;
         }
     }
@@ -756,7 +863,7 @@ impl App {
         let bar = bar.shrink2(vec2(16.0, 0.0));
         ui.painter().rect_filled(bar, 10.0, p.soft);
         let half = bar.width() / 2.0;
-        for (i, (tab, label)) in [(Tab::Messages, "Messages"), (Tab::Nodes, "Voisins")].into_iter().enumerate() {
+        for (i, (tab, label)) in [(Tab::Messages, t!("Messages", "Messages", "Berichten")), (Tab::Nodes, t!("Voisins", "Nodes", "Nodes"))].into_iter().enumerate() {
             let rect = Rect::from_min_size(bar.min + vec2(half * i as f32, 0.0), vec2(half, bar.height()));
             let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
             let on = self.tab == tab;
@@ -773,7 +880,7 @@ impl App {
     fn conversations(&mut self, ui: &mut Ui) {
         let p = self.p;
         let (Some(live), Some(history)) = (&self.live, self.history_ref()) else {
-            self.hint(ui, "Les conversations arrivent.");
+            self.hint(ui, t!("Les conversations arrivent.", "Conversations are on their way.", "De gesprekken komen eraan."));
             return;
         };
         let mut convs: Vec<Conv> = live.channels.iter().map(|c| channel_conv(&c.1)).collect();
@@ -793,19 +900,19 @@ impl App {
         ScrollArea::vertical().id_salt("convs").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if convs.is_empty() {
-                self.hint(ui, "Aucun canal sur ce module pour l'instant.");
+                self.hint(ui, t!("Aucun canal sur ce module pour l'instant.", "No channel on this module yet.", "Nog geen kanaal op deze module."));
             }
             for conv in &convs {
                 let last = history.last(conv);
                 let unread = history.unread.get(conv).copied().unwrap_or(0);
-                let name = live.conv_name(conv);
+                let name = self.conv_name(conv);
                 let glyph = if conv.starts_with('#') { Glyph::Channel } else { Glyph::Node(live.node_of(conv).map_or(NodeKind::Chat, |n| n.contact.kind)) };
                 let preview = match last {
                     Some(m) => {
-                        let who = if m.mine() { Some("Vous") } else { m.author.as_deref() };
-                        who.map_or(m.text.clone(), |w| format!("{w} : {}", m.text))
+                        let who = if m.mine() { Some(t!("Vous", "You", "Jij")) } else { m.author.as_deref() };
+                        who.map_or(m.text.clone(), |w| tf!("{w} : {}", "{w}: {}", "{w}: {}", m.text))
                     }
-                    None => "Aucun message".into(),
+                    None => t!("Aucun message", "No messages", "Geen berichten").into(),
                 };
                 let when = last.map(|m| short_time(m.seen.min(shown_at(m)))).unwrap_or_default();
                 let selected = self.pane == Pane::Chat(conv.clone());
@@ -831,30 +938,49 @@ impl App {
         let p = self.p;
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            let field = TextEdit::singleline(&mut self.search).hint_text(RichText::new("Chercher un nom").color(p.muted)).margin(vec2(12.0, 8.0)).desired_width(SIDE - 32.0);
+            let field = TextEdit::singleline(&mut self.search)
+                .hint_text(RichText::new(t!("Chercher un nom", "Search for a name", "Zoek een naam")).color(p.muted))
+                .margin(vec2(12.0, 8.0))
+                .desired_width(SIDE - 32.0);
             ui.add(field);
         });
         let Some(live) = &self.live else { return };
         let count = |f: Filter| live.nodes.iter().filter(|n| f.keeps(n.contact.kind)).count();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(12.0);
-            for (filter, label) in [(Filter::All, "Tous"), (Filter::People, "Contacts"), (Filter::Repeaters, "Relais"), (Filter::Others, "Autres")] {
-                let on = self.filter == filter;
-                let color = if on { p.accent } else { p.muted };
-                let text = ui.painter().layout_no_wrap(format!("{label} {}", count(filter)), medium(12.5), color);
-                let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 13.0, 28.0), Sense::click());
-                if on {
-                    ui.painter().rect_filled(rect, 8.0, p.tint);
+        // Une seconde ligne plutôt qu'un filtre coupé, quand les mots ou les nombres sont longs.
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                for (filter, label) in [
+                    (Filter::All, t!("Tous", "All", "Alle")),
+                    (Filter::People, t!("Contacts", "Contacts", "Contacten")),
+                    (Filter::Repeaters, t!("Relais", "Repeaters", "Repeaters")),
+                    (Filter::Others, t!("Autres", "Others", "Andere")),
+                ] {
+                    let on = self.filter == filter;
+                    let color = if on { p.accent } else { p.muted };
+                    let text = ui.painter().layout_no_wrap(format!("{label} {}", count(filter)), medium(12.5), color);
+                    let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 13.0, 28.0), Sense::click());
+                    if on {
+                        ui.painter().rect_filled(rect, 8.0, p.tint);
+                    }
+                    ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
+                    if finish(ui, &p, response, rect, label, true).clicked() {
+                        self.filter = filter;
+                    }
                 }
-                ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
-                if finish(ui, &p, response, rect, label, true).clicked() {
-                    self.filter = filter;
-                }
-            }
+            });
         });
+        let mut add = None;
+        if add_row(ui, &p, t!("Ajouter un contact", "Add a contact", "Een contact toevoegen")) {
+            add = Some(String::new());
+        }
 
-        let wanted = self.search.trim().to_lowercase();
+        let mut wanted = self.search.trim().to_lowercase();
+        // Un lien collé dans la recherche désigne un contact précis.
+        let pasted = crate::card::read(&self.search).ok();
+        if let Some(card) = &pasted {
+            wanted = hex(&card.key);
+        }
         let mut list: Vec<&Node> = live
             .nodes
             .iter()
@@ -866,13 +992,29 @@ impl App {
         let mut open = None;
         ScrollArea::vertical().id_salt("nodes").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if list.is_empty() {
+            if list.is_empty() && pasted.is_some() {
+                self.hint(
+                    ui,
+                    t!("Vous avez collé un contact qui n'est pas dans cette liste.", "You pasted a contact that is not in this list.", "Je hebt een contact geplakt dat niet in deze lijst staat."),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    if button(ui, &p, t!("Ajouter ce contact", "Add this contact", "Dit contact toevoegen"), Look::Primary, true).clicked() {
+                        add = Some(self.search.clone());
+                    }
+                });
+            } else if list.is_empty() {
                 let text = if !wanted.is_empty() {
-                    "Aucun voisin ne porte ce nom."
+                    t!("Aucun voisin ne porte ce nom.", "No node has this name.", "Geen enkele node heeft deze naam.")
                 } else if self.phase == Phase::Syncing {
-                    "Lecture des voisins…"
+                    t!("Lecture des voisins…", "Reading nodes…", "Nodes lezen…")
                 } else {
-                    "Aucun voisin entendu pour l'instant. Ils apparaissent dès que leur annonce parvient à votre module."
+                    t!(
+                        "Aucun voisin entendu pour l'instant. Ils apparaissent dès que leur annonce parvient à votre module.",
+                        "No node heard yet. They appear as soon as their advert reaches your module.",
+                        "Nog geen node gehoord. Ze verschijnen zodra hun aankondiging je module bereikt."
+                    )
                 };
                 self.hint(ui, text);
             }
@@ -890,7 +1032,7 @@ impl App {
                 let line = format!("{} · {}", kind_name(c.kind), hops_text(c.hops));
                 let when = heard.map(ago_short).unwrap_or_default();
                 let selected = self.pane == Pane::Node(c.key);
-                let name = if c.name.is_empty() { "Sans nom" } else { &c.name };
+                let name = if c.name.is_empty() { t!("Sans nom", "No name", "Geen naam") } else { &c.name };
                 if row(ui, &p, Row { glyph: Glyph::Node(c.kind), name, line: &line, when: &when, badge: 0, selected, faded: !node.saved }) {
                     open = Some(c.key);
                 }
@@ -900,6 +1042,9 @@ impl App {
         if let Some(key) = open {
             self.pane = Pane::Node(key);
         }
+        if let Some(text) = add {
+            self.start_adding(text);
+        }
     }
 
     // ---------------------------------------------------------------- panneau principal
@@ -907,7 +1052,11 @@ impl App {
     fn content(&mut self, ui: &mut Ui) {
         match self.pane.clone() {
             Pane::Empty => {
-                let text = if self.phase == Phase::Syncing { "Lecture du module en cours." } else { "Choisissez une conversation ou un voisin." };
+                let text = if self.phase == Phase::Syncing {
+                    t!("Lecture du module en cours.", "Reading the module.", "De module wordt gelezen.")
+                } else {
+                    t!("Choisissez une conversation ou un voisin.", "Choose a conversation or a node.", "Kies een gesprek of een node.")
+                };
                 ui.painter().text(ui.max_rect().center(), Align2::CENTER_CENTER, text, regular(15.0), self.p.muted);
             }
             Pane::Chat(conv) => self.chat(ui, &conv),
@@ -937,30 +1086,65 @@ impl App {
         let Some(live) = &self.live else { return };
         let channel = conv.starts_with('#');
         let node = live.node_of(conv);
-        let title = live.conv_name(conv);
+        let title = self.conv_name(conv);
         let subtitle = match node {
-            _ if channel && title == "Public" => "Canal public, lisible par tout le réseau".to_owned(),
-            _ if channel => "Canal, lisible par ceux qui en ont la clé".to_owned(),
+            _ if channel && title == "Public" => {
+                t!("Canal public, lisible par tout le réseau", "Public channel, readable by the whole network", "Openbaar kanaal, leesbaar voor het hele netwerk").to_owned()
+            }
+            _ if channel => t!("Canal, lisible par ceux qui en ont la clé", "Channel, readable by those who have its key", "Kanaal, leesbaar voor wie de sleutel heeft").to_owned(),
             Some(n) => format!("{} · {}", kind_name(n.contact.kind), hops_text(n.contact.hops)),
-            None => "Contact inconnu du module".to_owned(),
+            None => t!("Contact inconnu du module", "Contact unknown to the module", "Contact onbekend bij de module").to_owned(),
         };
         let blocked = match node {
-            _ if !self.online() => Some("Vous pourrez écrire dès que le module sera reconnecté."),
+            _ if !self.online() => Some(t!(
+                "Vous pourrez écrire dès que le module sera reconnecté.",
+                "You can write again once the module is reconnected.",
+                "Je kunt weer schrijven zodra de module opnieuw verbonden is."
+            )),
             _ if channel => None,
-            None => Some("Pour répondre, votre module doit d'abord recevoir l'annonce de ce contact."),
-            Some(n) if !n.saved => Some("Ajoutez d'abord ce contact au module, depuis l'onglet Voisins."),
-            Some(n) if n.contact.kind != NodeKind::Chat => Some("Les salons, relais et capteurs demandent un mot de passe, pas encore pris en charge ici."),
+            None => Some(t!(
+                "Pour répondre, votre module doit d'abord recevoir l'annonce de ce contact.",
+                "To reply, your module must first receive this contact's advert.",
+                "Om te antwoorden moet je module eerst de aankondiging van dit contact ontvangen."
+            )),
+            Some(n) if !n.saved => Some(t!(
+                "Ajoutez d'abord cette personne à vos contacts, depuis sa fiche.",
+                "First add this person to your contacts, from their page.",
+                "Voeg deze persoon eerst toe aan je contacten, vanaf de pagina van die persoon."
+            )),
+            Some(n) if n.contact.kind != NodeKind::Chat => Some(t!(
+                "Les salons, relais et capteurs demandent un mot de passe, pas encore pris en charge ici.",
+                "Rooms, repeaters and sensors need a password, which is not supported here yet.",
+                "Chatrooms, repeaters en sensoren vragen een wachtwoord. Dat wordt hier nog niet ondersteund."
+            )),
             _ => None,
         };
         let limit = text_limit(channel, live.title());
 
         // En-tête
         let head = Rect::from_min_size(area.min, vec2(area.width(), 66.0));
+        let contact = node.map(|n| n.contact.key);
+        let mut profile = None;
+        if let Some(key) = contact {
+            let name = ui.painter().layout_no_wrap(title.clone(), bold(17.0), p.ink);
+            let spot = Rect::from_min_size(head.left_top() + vec2(20.0, 8.0), vec2((name.size().x + 34.0).clamp(150.0, head.width() - 40.0), 50.0));
+            let response = ui.interact(spot, ui.scope_id().with("profile"), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(spot, 10.0, p.hover);
+            }
+            theme::chevron(ui.painter(), head.left_top() + vec2(28.0 + name.size().x + 12.0, 24.0), p.muted);
+            profile = finish(ui, &p, response, spot, &title, true).on_hover_text(t!("Voir sa fiche", "View their page", "Pagina bekijken")).clicked().then_some(key);
+        }
         ui.painter().text(head.left_top() + vec2(28.0, 14.0), Align2::LEFT_TOP, &title, bold(17.0), p.ink);
         ui.painter().text(head.left_top() + vec2(28.0, 38.0), Align2::LEFT_TOP, subtitle, regular(12.5), p.muted);
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.line));
 
+        if let Some(key) = profile {
+            self.see(sheet::Who::Key(key));
+        }
+
         // Saisie, dont la hauteur suit le texte
+        let calm = self.detail.is_none() && self.sheet.is_empty() && self.adding.is_none();
         let draft = self.drafts.entry(conv.to_owned()).or_default();
         let field_width = area.width() - 28.0 * 2.0 - 52.0;
         let text_height = ui.painter().layout(draft.clone(), regular(14.5), p.ink, field_width - 28.0).size().y;
@@ -977,17 +1161,17 @@ impl App {
             let field = Rect::from_min_size(foot.min + vec2(28.0, 10.0), vec2(field_width, field_height));
             let edit = TextEdit::multiline(draft)
                 .id_salt(("composer", conv))
-                .hint_text(RichText::new("Écrire un message").color(p.muted))
+                .hint_text(RichText::new(t!("Écrire un message", "Write a message", "Schrijf een bericht")).color(p.muted))
                 .font(regular(14.5))
                 .desired_rows(1)
                 .desired_width(field_width)
                 .margin(vec2(14.0, 11.0))
                 .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Keyboard::Enter));
             let response = ui.scope_builder(UiBuilder::new().max_rect(field), |ui| ScrollArea::vertical().id_salt("draft").max_height(field_height).show(ui, |ui| ui.add(edit)).inner).inner;
-            if self.detail.is_none() && std::mem::take(&mut self.focus_composer) {
+            if calm && std::mem::take(&mut self.focus_composer) {
                 response.request_focus();
             }
-            if self.detail.is_none() && response.has_focus() && ui.input(|i| i.key_pressed(Keyboard::Enter) && !i.modifiers.shift) {
+            if calm && response.has_focus() && ui.input(|i| i.key_pressed(Keyboard::Enter) && !i.modifiers.shift) {
                 send = true;
             }
             if too_long > 0 {
@@ -998,13 +1182,13 @@ impl App {
             let click = ui.interact(spot, ui.scope_id().with("send"), if ready { Sense::click() } else { Sense::hover() });
             ui.painter().circle_filled(spot.center(), 19.0, if ready { p.accent } else { p.soft });
             theme::send_arrow(ui.painter(), spot.center(), if ready { p.on_accent } else { p.muted });
-            send |= finish(ui, &p, click, spot, "Envoyer", ready).clicked();
+            send |= finish(ui, &p, click, spot, t!("Envoyer", "Send", "Versturen"), ready).clicked();
             send &= ready;
             if size > 0 {
                 let (text, color) = match too_long {
                     0 => (format!("{size} / {limit}"), p.muted),
-                    1 => ("1 caractère de trop".to_owned(), p.warn),
-                    n => (format!("Trop long d'environ {n} caractères"), p.warn),
+                    1 => (t!("1 caractère de trop", "1 character too many", "1 teken te veel").to_owned(), p.warn),
+                    n => (tf!("Trop long d'environ {n} caractères", "About {n} characters too long", "Ongeveer {n} tekens te lang"), p.warn),
                 };
                 ui.painter().text(pos2(field.right() - 4.0, field.bottom() + 5.0), Align2::RIGHT_TOP, text, regular(11.5), color);
             }
@@ -1017,7 +1201,7 @@ impl App {
 
         // Messages
         let middle = Rect::from_min_max(pos2(area.left(), head.bottom() + 1.0), pos2(area.right(), foot.top()));
-        let (mut resend, mut detail) = (None, None);
+        let (mut resend, mut detail, mut person) = (None, None, None);
         let online = self.online();
         ui.scope_builder(UiBuilder::new().max_rect(middle), |ui| {
             ui.set_clip_rect(middle);
@@ -1027,12 +1211,13 @@ impl App {
                 let messages: Vec<&Message> = self.history_ref().map(|h| h.messages.iter().filter(|m| m.conv == conv).collect()).unwrap_or_default();
                 if messages.is_empty() {
                     ui.add_space(middle.height() * 0.5 - 12.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Aucun message pour l'instant.").color(p.muted)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new(t!("Aucun message pour l'instant.", "No messages yet.", "Nog geen berichten.")).color(p.muted)));
                 }
                 for m in messages {
                     match bubble(ui, &p, m, before, online) {
                         Some(Act::Resend) => resend = Some(m.id),
                         Some(Act::Detail) => detail = Some(m.id),
+                        Some(Act::Person) => person = m.author.clone(),
                         None => {}
                     }
                     before = Some(m);
@@ -1043,7 +1228,19 @@ impl App {
         if detail.is_some() {
             self.detail = detail;
         }
+        if let Some(name) = person {
+            self.see(sheet::Who::Name(name));
+        }
         if let Some(id) = resend {
+            // Le chemin connu n'a pas abouti : on l'oublie, pour que le message cherche une autre route.
+            let lost =
+                self.history_ref().and_then(|h| h.messages.iter().find(|m| m.id == id)).filter(|m| m.status == Status::Unconfirmed && matches!(m.via, Some(Via::Path(_)))).map(|m| m.conv.clone());
+            let node = lost.and_then(|conv| self.live.as_mut()?.nodes.iter_mut().find(|n| conv == direct_conv(&n.contact.key)));
+            if let Some(node) = node {
+                node.contact = node.contact.clone().without_route();
+                let key = node.contact.key;
+                self.send(Command::ForgetPath(key));
+            }
             // Même horodatage, essai suivant : le destinataire ne verra pas de doublon.
             self.update_message(id, |m| {
                 m.status = Status::Sending;
@@ -1058,7 +1255,7 @@ impl App {
         let p = self.p;
         let Some(live) = &self.live else { return };
         let Some(node) = live.nodes.iter().find(|n| n.contact.key == *key) else {
-            ui.label(RichText::new("Ce voisin n'est plus enregistré sur le module.").color(p.muted));
+            ui.label(RichText::new(t!("Ce voisin n'est plus enregistré sur le module.", "This node is no longer saved on the module.", "Deze node staat niet meer in de module.")).color(p.muted));
             return;
         };
         let c = node.contact.clone();
@@ -1076,67 +1273,75 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(5.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(if c.name.is_empty() { "Sans nom" } else { &c.name }).font(bold(22.0)));
+                ui.label(RichText::new(if c.name.is_empty() { t!("Sans nom", "No name", "Geen naam") } else { &c.name }).font(bold(22.0)));
                 ui.label(RichText::new(kind_long(c.kind)).color(p.muted));
+                if saved {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (spot, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                        theme::mark(ui.painter(), &p, spot.center(), Mark::Passed, 0.0);
+                        ui.label(RichText::new(t!("Dans vos contacts", "In your contacts", "In je contacten")).font(medium(13.0)).color(p.accent));
+                    });
+                }
             });
         });
         ui.add_space(18.0);
         let mut copied = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !saved {
-                if button(ui, &p, "Ajouter au module", Look::Primary, online).clicked() {
-                    self.send(Command::SaveContact(c.clone()));
+                if button(ui, &p, t!("Ajouter aux contacts", "Add to contacts", "Toevoegen aan contacten"), Look::Primary, online).clicked() {
+                    self.start_adding(hex(key));
                 }
-            } else if c.kind == NodeKind::Chat && button(ui, &p, "Écrire un message", Look::Primary, true).clicked() {
+            } else if c.kind == NodeKind::Chat && button(ui, &p, t!("Écrire un message", "Write a message", "Schrijf een bericht"), Look::Primary, true).clicked() {
                 self.open_chat(direct_conv(key));
             }
             if testable {
-                let test = button(ui, &p, if testing { "Test en cours…" } else { "Tester la liaison" }, Look::Primary, online && !running);
-                if if running && !testing { test.on_hover_text(links::ONE_AT_A_TIME) } else { test }.clicked() {
+                let test = button(
+                    ui,
+                    &p,
+                    if testing { t!("Test en cours…", "Testing…", "Bezig met testen…") } else { t!("Tester la liaison", "Test the link", "Verbinding testen") },
+                    Look::Primary,
+                    online && !running,
+                );
+                if if running && !testing { test.on_hover_text(links::one_at_a_time()) } else { test }.clicked() {
                     self.test_links(vec![*key]);
                 }
             }
-            if button(ui, &p, "Copier la clé publique", Look::Quiet, true).clicked() {
+            if button(ui, &p, t!("Copier la clé publique", "Copy public key", "Publieke sleutel kopiëren"), Look::Quiet, true).clicked() {
                 ui.ctx().copy_text(hex(key));
                 copied = true;
             }
         });
         if copied {
-            self.say("Clé publique copiée.");
+            self.say(t!("Clé publique copiée.", "Public key copied.", "Publieke sleutel gekopieerd."));
         }
         ui.add_space(16.0);
         if let Some(at) = c.position {
-            self.node_map(ui, key, c.kind, if c.name.is_empty() { "Sans nom" } else { &c.name }, at);
+            self.node_map(ui, key, c.kind, if c.name.is_empty() { t!("Sans nom", "No name", "Geen naam") } else { &c.name }, at);
             ui.add_space(8.0);
         }
 
-        let heard = heard_at(&c).map(|t| format!("Il y a {}", ago_long(t))).unwrap_or_else(|| "Date inconnue".into());
-        fact(ui, &p, "Dernière annonce", &heard);
-        let path = match c.hops {
-            Some(0) => "Direct, sans relais".to_owned(),
-            Some(n) => format!("Passe par {n} relais"),
-            None => "Pas encore connu. Le premier message cherchera la route.".to_owned(),
-        };
-        fact(ui, &p, "Chemin", &path);
+        fact(ui, &p, t!("Dernière annonce", "Last advert", "Laatste aankondiging"), &last_advert(&c));
+        fact(ui, &p, t!("Chemin", "Path", "Pad"), &path_text(c.hops));
         if let Some(Heard { snr, rssi, .. }) = signal {
-            fact(ui, &p, "Réception (RX)", &detail::signal_text(rssi, snr));
+            fact(ui, &p, t!("Réception (RX)", "Reception (RX)", "Ontvangst (RX)"), &detail::signal_text(rssi, snr));
             if testable {
-                fact(ui, &p, "Émission (TX)", &links::hears_text(hears));
+                fact(ui, &p, t!("Émission (TX)", "Transmission (TX)", "Uitzending (TX)"), &links::hears_text(hears));
             }
         }
         if let Some((lat, lon)) = c.position {
-            fact(ui, &p, "Position", &format!("{lat:.4}, {lon:.4}"));
+            fact(ui, &p, t!("Position", "Position", "Positie"), &format!("{lat:.4}, {lon:.4}"));
             if let Some(km) = distance {
-                let text = if km < 1.0 { format!("{} m", (km * 100.0).round() * 10.0) } else { format!("{} km", decimal(km, 1)) };
-                fact(ui, &p, "Distance", &text);
+                fact(ui, &p, t!("Distance", "Distance", "Afstand"), &distance_text(km));
             }
         } else {
-            fact(ui, &p, "Position", "Non partagée");
+            fact(ui, &p, t!("Position", "Position", "Positie"), t!("Non partagée", "Not shared", "Niet gedeeld"));
         }
         if c.favourite {
-            fact(ui, &p, "Favori", "Oui");
+            fact(ui, &p, t!("Favori", "Favourite", "Favoriet"), t!("Oui", "Yes", "Ja"));
         }
-        fact(ui, &p, "Clé publique", &grouped(key));
+        fact(ui, &p, t!("Clé publique", "Public key", "Publieke sleutel"), &grouped(key));
+        self.passages_section(ui, &c);
     }
 
     fn module_page(&mut self, ui: &mut Ui) {
@@ -1159,11 +1364,11 @@ impl App {
                 }
                 let ready = online && !name.trim().is_empty();
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Keyboard::Enter));
-                if (button(ui, &p, "Enregistrer", Look::Primary, ready).clicked() || enter) && ready {
+                if (button(ui, &p, t!("Enregistrer", "Save", "Opslaan"), Look::Primary, ready).clicked() || enter) && ready {
                     self.send(Command::Rename(name.trim().to_owned()));
                     keep = false;
                 }
-                keep &= !button(ui, &p, "Annuler", Look::Quiet, true).clicked();
+                keep &= !button(ui, &p, t!("Annuler", "Cancel", "Annuleren"), Look::Quiet, true).clicked();
             });
             if keep {
                 self.name_edit = Some(name);
@@ -1176,7 +1381,7 @@ impl App {
                 if let Some(d) = device.as_ref().filter(|d| !d.model.is_empty()) {
                     ui.label(RichText::new(&d.model).color(p.muted));
                 }
-                if button(ui, &p, "Renommer", Look::Link, online).clicked() {
+                if button(ui, &p, t!("Renommer", "Rename", "Naam wijzigen"), Look::Link, online).clicked() {
                     self.name_edit = Some(title.clone());
                 }
             });
@@ -1187,69 +1392,110 @@ impl App {
         if let Some((mv, used, total)) = battery {
             let volts = format!("{} V", decimal(mv as f64 / 1000.0, 2));
             let text = match charge(mv) {
-                Some(percent) => format!("Environ {percent} % ({volts})"),
-                None => "Non mesurée".into(),
+                Some(percent) => tf!("Environ {percent} % ({volts})", "About {percent}% ({volts})", "Ongeveer {percent}% ({volts})"),
+                None => t!("Non mesurée", "Not measured", "Niet gemeten").into(),
             };
-            fact(ui, &p, "Batterie", &text);
+            fact(ui, &p, t!("Batterie", "Battery", "Batterij"), &text);
             if total > 0 {
-                fact(ui, &p, "Mémoire", &format!("{} % utilisés", used as u64 * 100 / total as u64));
+                fact(ui, &p, t!("Mémoire", "Memory", "Geheugen"), &tf!("{} % utilisés", "{}% used", "{}% gebruikt", used as u64 * 100 / total as u64));
             }
         }
         if let Some(d) = device.as_ref().filter(|d| !d.version.is_empty()) {
-            fact(ui, &p, "Micrologiciel", &d.version);
+            fact(ui, &p, t!("Micrologiciel", "Firmware", "Firmware"), &d.version);
         }
         if me.freq_khz > 0 {
-            let radio = format!("{} MHz, bande {} kHz, SF{}, CR{}, {} dBm", decimal(me.freq_khz as f64 / 1000.0, 3), decimal(me.bandwidth_hz as f64 / 1000.0, 1), me.spreading, me.coding, me.tx_power);
+            let radio = tf!(
+                "{} MHz, bande {} kHz, SF{}, CR{}, {} dBm",
+                "{} MHz, bandwidth {} kHz, SF{}, CR{}, {} dBm",
+                "{} MHz, bandbreedte {} kHz, SF{}, CR{}, {} dBm",
+                decimal(me.freq_khz as f64 / 1000.0, 3),
+                decimal(me.bandwidth_hz as f64 / 1000.0, 1),
+                me.spreading,
+                me.coding,
+                me.tx_power
+            );
             fact(ui, &p, "Radio", &radio);
         }
         if clock_ahead > 120 {
-            fact(ui, &p, "Horloge", &format!("En avance de {}", duration(clock_ahead as i64)));
+            fact(ui, &p, t!("Horloge", "Clock", "Klok"), &tf!("En avance de {}", "{} ahead", "Loopt {} voor", duration(clock_ahead as i64)));
         }
         if me.key != [0; 32] {
-            fact(ui, &p, "Clé publique", &grouped(&me.key));
+            fact(ui, &p, t!("Clé publique", "Public key", "Publieke sleutel"), &grouped(&me.key));
         }
 
-        self.section(ui, "Se faire connaître", "Les autres doivent recevoir votre annonce avant de pouvoir vous écrire.");
+        self.section(
+            ui,
+            t!("Se faire connaître", "Let others know you", "Laat je kennen"),
+            t!(
+                "Les autres doivent recevoir votre annonce avant de pouvoir vous écrire.",
+                "Others must receive your advert before they can write to you.",
+                "Anderen moeten eerst je aankondiging ontvangen voor ze je kunnen schrijven."
+            ),
+        );
         ui.horizontal(|ui| {
-            if button(ui, &p, "Aux voisins directs", Look::Primary, online).clicked() {
+            if button(ui, &p, t!("Aux voisins directs", "To direct neighbours", "Aan directe buren"), Look::Primary, online).clicked() {
                 self.send(Command::Advert { whole_mesh: false });
             }
-            if button(ui, &p, "À tout le réseau", Look::Quiet, online).on_hover_text("Chaque relais répète l'annonce : à utiliser avec modération.").clicked() {
+            if button(ui, &p, t!("À tout le réseau", "To the whole network", "Aan het hele netwerk"), Look::Quiet, online)
+                .on_hover_text(t!(
+                    "Chaque relais répète l'annonce : à utiliser avec modération.",
+                    "Every repeater repeats the advert: use it sparingly.",
+                    "Elke repeater herhaalt de aankondiging: gebruik dit met mate."
+                ))
+                .clicked()
+            {
                 self.send(Command::Advert { whole_mesh: true });
             }
         });
 
         if let Some(pin) = device.and_then(|d| d.pin) {
-            self.section(ui, "Code PIN Bluetooth", "Il est demandé au premier appairage avec un téléphone ou un ordinateur.");
+            self.section(
+                ui,
+                t!("Code PIN Bluetooth", "Bluetooth PIN code", "Bluetooth-pincode"),
+                t!(
+                    "Il est demandé au premier appairage avec un téléphone ou un ordinateur.",
+                    "It is asked for when first pairing with a phone or a computer.",
+                    "Die wordt gevraagd bij de eerste koppeling met een telefoon of een computer."
+                ),
+            );
             ui.horizontal(|ui| {
                 ui.set_min_height(26.0);
                 let shown = match pin {
-                    0 => "Choisi au hasard et affiché sur l'écran du module".to_owned(),
+                    0 => t!("Choisi au hasard et affiché sur l'écran du module", "Picked at random and shown on the module's screen", "Willekeurig gekozen en getoond op het scherm van de module")
+                        .to_owned(),
                     _ if self.pin_shown => format!("{pin:06}"),
                     _ => "••••••".to_owned(),
                 };
                 ui.label(RichText::new(shown).font(medium(15.0)));
-                if pin != 0 && button(ui, &p, if self.pin_shown { "Masquer" } else { "Afficher" }, Look::Link, true).clicked() {
+                if pin != 0 && button(ui, &p, if self.pin_shown { t!("Masquer", "Hide", "Verbergen") } else { t!("Afficher", "Show", "Tonen") }, Look::Link, true).clicked() {
                     self.pin_shown = !self.pin_shown;
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut self.pin_edit).hint_text(RichText::new("Nouveau code").color(p.muted)).margin(vec2(12.0, 10.0)).desired_width(130.0));
+                ui.add(TextEdit::singleline(&mut self.pin_edit).hint_text(RichText::new(t!("Nouveau code", "New code", "Nieuwe code")).color(p.muted)).margin(vec2(12.0, 10.0)).desired_width(130.0));
                 self.pin_edit.retain(|c| c.is_ascii_digit());
                 self.pin_edit.truncate(6);
                 let wanted = self.pin_edit.parse::<u32>().ok().filter(|n| (100_000..=999_999).contains(n));
-                if button(ui, &p, "Changer le code", Look::Quiet, online && wanted.is_some()).clicked() {
+                if button(ui, &p, t!("Changer le code", "Change the code", "Code wijzigen"), Look::Quiet, online && wanted.is_some()).clicked() {
                     if let Some(pin) = wanted {
                         self.send(Command::SetPin(pin));
                     }
                 }
             });
             if self.pin_edit.len() == 6 && self.pin_edit.starts_with('0') {
-                ui.label(RichText::new("Le code ne peut pas commencer par 0.").color(p.warn).size(13.0));
+                ui.label(RichText::new(t!("Le code ne peut pas commencer par 0.", "The code cannot start with 0.", "De code mag niet met 0 beginnen.")).color(p.warn).size(13.0));
             }
             if pin_changed {
-                ui.label(RichText::new("Nouveau code enregistré. Il s'appliquera après un redémarrage du module.").color(p.accent).size(13.5));
-                if button(ui, &p, "Redémarrer le module", Look::Quiet, online).clicked() {
+                ui.label(
+                    RichText::new(t!(
+                        "Nouveau code enregistré. Il s'appliquera après un redémarrage du module.",
+                        "New code saved. It will apply after the module restarts.",
+                        "Nieuwe code opgeslagen. Ze geldt nadat de module opnieuw is opgestart."
+                    ))
+                    .color(p.accent)
+                    .size(13.5),
+                );
+                if button(ui, &p, t!("Redémarrer le module", "Restart the module", "Module herstarten"), Look::Quiet, online).clicked() {
                     if let Some(live) = &mut self.live {
                         live.pin_changed = false;
                     }
@@ -1258,19 +1504,48 @@ impl App {
             }
         }
 
+        self.section(
+            ui,
+            t!("Sauvegarde", "Backup", "Back-up"),
+            t!(
+                "Vos conversations sont sur cet ordinateur. Gardez-en une copie, ou reprenez celle d'un autre.",
+                "Your conversations are on this computer. Keep a copy, or bring one from another.",
+                "Je gesprekken staan op deze computer. Bewaar een kopie of haal er een terug van een andere computer."
+            ),
+        );
+        if button(ui, &p, t!("Sauvegarder ou restaurer", "Back up or restore", "Back-up maken of terugzetten"), Look::Quiet, true).clicked() {
+            self.backup = Some(backup::Step::Choice);
+        }
+
         ui.add_space(30.0);
         ui.horizontal(|ui| {
-            if button(ui, &p, if self.phase == Phase::Reconnecting { "Arrêter la reconnexion" } else { "Se déconnecter" }, Look::Quiet, true).clicked() {
+            if button(
+                ui,
+                &p,
+                if self.phase == Phase::Reconnecting {
+                    t!("Arrêter la reconnexion", "Stop reconnecting", "Stoppen met verbinden")
+                } else {
+                    t!("Se déconnecter", "Disconnect", "Verbinding verbreken")
+                },
+                Look::Quiet,
+                true,
+            )
+            .clicked()
+            {
                 self.send(Command::Disconnect);
             }
-            if button(ui, &p, "Actualiser", Look::Link, self.phase == Phase::Ready).clicked() {
+            if button(ui, &p, t!("Actualiser", "Refresh", "Vernieuwen"), Look::Link, self.phase == Phase::Ready).clicked() {
                 self.send(Command::Refresh);
             }
         });
 
         // macOS a sa fenêtre « About » dans le menu ; ailleurs, la signature trouve sa place ici.
         if !cfg!(target_os = "macos") {
-            self.section(ui, "À propos", "Messagerie de bureau pour modules MeshCore.");
+            self.section(
+                ui,
+                t!("À propos", "About", "Over"),
+                t!("Messagerie de bureau pour modules MeshCore.", "Desktop messaging for MeshCore modules.", "Berichten op de computer voor MeshCore-modules."),
+            );
             about::about(ui, &p);
         }
     }
@@ -1313,23 +1588,61 @@ impl App {
             }
             "error" => {
                 self.searched = true;
-                self.error = Some("Le Bluetooth est éteint ou n'est pas autorisé pour cette application. Vérifiez-le dans les réglages du système, puis réessayez.".into());
+                self.error = Some(
+                    t!(
+                        "Le Bluetooth est éteint ou n'est pas autorisé pour cette application. Vérifiez-le dans les réglages du système, puis réessayez.",
+                        "Bluetooth is off or not allowed for this app. Check it in the system settings, then try again.",
+                        "Bluetooth staat uit of is niet toegestaan voor deze app. Controleer dit in de systeeminstellingen en probeer het opnieuw."
+                    )
+                    .into(),
+                );
+            }
+            "update" | "update-asked" => {
+                self.news.found = Some(crate::update::Update { version: "1.1.0".into(), file: String::new() });
+                self.news.asked = view == "update-asked";
+            }
+            "backup" => self.backup = Some(backup::Step::Choice),
+            // Ouvre la vraie fenêtre de fichier du système.
+            "backup-file" => self.backup = Some(backup::Step::Ask(backup::Goal::Save)),
+            "backup-confirm" => {
+                let mut data = Store::default();
+                for at in 0..312 {
+                    data.history(&[1; 32]).receive(channel_conv("Public"), None, at.to_string(), at, at as i64, None, None);
+                }
+                self.backup = Some(backup::Step::Confirm(Box::new(crate::backup::Backup { at: 1_797_771_600, data })));
+            }
+            "backup-contacts" if self.phase == Phase::Ready => {
+                let list = ["Marie", "Jean", "Simon"].map(|name| Contact::by_hand(&crate::sim::key_of(name), NodeKind::Chat, name, None, now()));
+                self.backup =
+                    Some(backup::Step::End { title: t!("Sauvegarde restaurée", "Backup restored", "Back-up teruggezet"), text: backup::restored(Default::default()), missing: list.to_vec() });
+            }
+            "backup-done" => {
+                let file = std::env::temp_dir().join(format!("companion-view-{}.json", std::process::id()));
+                self.backup = Some(self.chosen(backup::Goal::Save, &file));
+                let _ = std::fs::remove_file(file);
             }
             _ if self.phase != Phase::Ready => return,
             "public" => self.open_chat(channel_conv("Public")),
             "chat" => {
                 let pierre = direct_conv(&crate::sim::key_of("Pierre"));
                 self.open_chat(pierre.clone());
-                self.write_message(&pierre, "Oui, elle est en place. Viens vers 19 h, je te montrerai le réglage !");
+                self.write_message(
+                    &pierre,
+                    t!(
+                        "Oui, elle est en place. Viens vers 19 h, je te montrerai le réglage !",
+                        "Yes, it's up. Come by around 7 pm, I'll show you how to tune it!",
+                        "Ja, ze staat er. Kom rond 19 uur langs, dan toon ik je hoe je ze afstelt!"
+                    ),
+                );
                 let juda = direct_conv(&crate::sim::key_of("Juda"));
-                self.write_message(&juda, "Il y a quelqu'un ?");
-                self.drafts.insert(pierre, "À ce soir".into());
+                self.write_message(&juda, t!("Il y a quelqu'un ?", "Is anyone there?", "Is er iemand?"));
+                self.drafts.insert(pierre, t!("À ce soir", "See you tonight", "Tot vanavond").into());
             }
             "detail" | "detail-mine" | "detail-unknown" => {
                 self.open_chat(channel_conv(if view == "detail-unknown" { "#randonnée" } else { "Public" }));
                 let wanted = |m: &&Message| if view == "detail-mine" { m.routes.len() > 1 && m.mine() } else { m.author.as_deref() != Some("Luc") };
                 if view == "detail-mine" && !self.history_ref().is_some_and(|h| h.messages.iter().any(|m| m.mine())) {
-                    self.write_message(&channel_conv("Public"), "Bien reçu, je monte demain.");
+                    self.write_message(&channel_conv("Public"), t!("Bien reçu, je monte demain.", "Got it, I'm going up tomorrow.", "Goed ontvangen, ik ga morgen naar boven."));
                 }
                 let Pane::Chat(conv) = &self.pane else { return };
                 self.detail = self.history_ref().and_then(|h| h.messages.iter().rev().filter(|m| m.conv == *conv).find(wanted)).map(|m| m.id);
@@ -1351,14 +1664,37 @@ impl App {
                 let t = now();
                 if let Some(h) = self.history() {
                     h.messages.retain(|m| m.conv != conv);
-                    let mine = [(Status::Delivered, "Je suis en bas."), (Status::Unconfirmed, "Tu me reçois ?"), (Status::Failed, "Je réessaie."), (Status::Sending, "Et maintenant ?")];
+                    let mine = [
+                        (Status::Delivered, t!("Je suis en bas.", "I'm downstairs.", "Ik sta beneden.")),
+                        (Status::Unconfirmed, t!("Tu me reçois ?", "Can you hear me?", "Hoor je mij?")),
+                        (Status::Failed, t!("Je réessaie.", "Trying again.", "Ik probeer opnieuw.")),
+                        (Status::Sending, t!("Et maintenant ?", "And now?", "En nu?")),
+                    ];
                     for (status, text) in mine {
                         let id = h.next_id();
                         h.messages.push(Message { id, conv: conv.clone(), status, text: text.into(), at: t, seen: t as i64, ..Default::default() });
                     }
-                    h.receive(conv.clone(), None, "Je te reçois maintenant.".into(), t, t as i64, Some(1), None);
+                    h.receive(conv.clone(), None, t!("Je te reçois maintenant.", "I can hear you now.", "Nu hoor ik je.").into(), t, t as i64, Some(1), None);
                 }
                 self.open_chat(conv);
+            }
+            "person" | "person-unknown" | "hop" | "hop-unknown" => {
+                use sheet::Who;
+                self.open_chat(channel_conv("Public"));
+                self.see(match view.as_str() {
+                    "person" => Who::Name("Luc".into()),
+                    "person-unknown" => Who::Name("Marie".into()),
+                    "hop" => Who::Hop(hex(&crate::sim::key_of("Relais Citadelle")[..1])),
+                    _ => Who::Hop("00".into()),
+                });
+            }
+            "person-page" => {
+                self.tab = Tab::Nodes;
+                self.pane = Pane::Node(crate::sim::key_of("Luc"));
+            }
+            "person-paths" => {
+                self.tab = Tab::Nodes;
+                self.pane = Pane::Node(crate::sim::key_of("Pierre"));
             }
             "lost" => {
                 self.open_chat(channel_conv("Public"));
@@ -1369,6 +1705,22 @@ impl App {
                 self.pane = Pane::Node(crate::sim::key_of("Relais Citadelle"));
             }
             "module" => self.pane = Pane::Module,
+            "offer" => {
+                self.offer_place = true;
+                self.open_chat(channel_conv("Public"));
+            }
+            "add" | "add-short" | "add-confirm" | "add-known" | "add-search" => {
+                self.tab = Tab::Nodes;
+                // Clé inventée, sans personne derrière.
+                let key = hex(&crate::sim::key_of(if view == "add-known" { "Pierre" } else { "Jo" }));
+                let link = format!("meshcore://contact/add?name=%f0%9f%87%a7%f0%9f%87%aaJo.exemple.be&public_key={key}&type=1");
+                match view.as_str() {
+                    "add" => self.start_adding(String::new()),
+                    "add-short" => self.start_adding(link[..link.len() - 20].to_owned()),
+                    "add-search" => self.search = link,
+                    _ => self.start_adding(link),
+                }
+            }
             "module-place" => {
                 self.pane = Pane::Module;
                 self.place.spot = Some((50.6445, 5.5775));
@@ -1384,7 +1736,7 @@ impl App {
         self.frames += 1;
         // En démo, on attend que l'écran voulu soit en place et que le module simulé ait répondu.
         let answered = match &self.pane {
-            _ if self.detail.is_some() => true,
+            _ if self.detail.is_some() || !self.sheet.is_empty() => true,
             Pane::Chat(conv) => self.history_ref().and_then(|h| h.last(conv)).is_none_or(|m| !m.mine()),
             _ => self.probe.is_none() && self.to_test.is_empty() && !self.tiles.pending(),
         };
@@ -1421,8 +1773,9 @@ impl eframe::App for App {
         self.tick(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.draw(ui);
+        self.open_file_choice(&ui.ctx().clone(), frame);
     }
 
     fn on_exit(&mut self) {
@@ -1454,6 +1807,7 @@ impl App {
         self.check_about(ctx);
         self.watch_probe(ctx);
         self.watch_place();
+        self.news.read();
         if let Some((exe, launched)) = self.program.as_ref().filter(|_| !self.outdated) {
             self.outdated = built_at(exe).is_some_and(|t| t != *launched);
         }
@@ -1488,11 +1842,17 @@ impl App {
         self.stage();
         self.p = palette(ui.visuals().dark_mode);
         let p = self.p;
-        let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, p.bg);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+        let full = self.update_band(ui, ui.max_rect());
         if self.live.as_ref().is_some_and(|l| l.me.is_some()) {
-            let (side, main) = full.split_left_right_at_x(full.left() + SIDE);
+            let (side, mut main) = full.split_left_right_at_x(full.left() + SIDE);
             ui.painter().rect_filled(side, 0.0, p.side);
+            let (side, foot) = side.split_top_bottom_at_y(side.bottom() - prefs::HEIGHT);
+            ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.line));
+            self.preferences(ui, foot.shrink2(vec2(16.0, 0.0)));
+            if self.offer_place && self.online() {
+                main = self.place_offer(ui, main);
+            }
             ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(side), |ui| {
                 ui.set_clip_rect(side);
                 ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
@@ -1504,9 +1864,21 @@ impl App {
                 self.show_toast(ui);
             });
         } else {
-            self.connect_screen(ui);
+            ui.scope_builder(UiBuilder::new().id_salt("connect").max_rect(full), |ui| self.connect_screen(ui));
+            let foot = full.with_min_y(full.bottom() - prefs::HEIGHT);
+            self.preferences(ui, Rect::from_center_size(foot.center(), vec2(268.0, prefs::HEIGHT)));
         }
-        self.detail_window(&ui.ctx().clone());
+        // Une seule fenêtre à la fois : la fiche prend la place du message, qui revient ensuite.
+        if self.sheet.is_empty() {
+            self.detail_window(&ui.ctx().clone());
+        } else {
+            self.sheet_window(&ui.ctx().clone());
+        }
+        self.add_window(&ui.ctx().clone());
+        self.backup_window(&ui.ctx().clone());
+        if std::mem::take(&mut self.new_shade) {
+            ui.ctx().set_theme(self.store.shade.preference());
+        }
         self.take_shot(&ui.ctx().clone());
     }
 }
@@ -1556,6 +1928,22 @@ fn row(ui: &mut Ui, p: &Palette, r: Row) -> bool {
     finish(ui, p, response, plate, r.name, true).clicked()
 }
 
+/// Action en tête de liste, avec son « + ».
+fn add_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(SIDE, 34.0), Sense::click());
+    let plate = rect.shrink2(vec2(12.0, 1.0));
+    if response.hovered() {
+        ui.painter().rect_filled(plate, 9.0, p.hover);
+    }
+    let c = rect.left_center() + vec2(29.0, 0.0);
+    ui.painter().circle_filled(c, 9.0, p.accent);
+    for d in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
+        ui.painter().line_segment([c - d, c + d], Stroke::new(1.6, p.on_accent));
+    }
+    ui.painter().text(c + vec2(18.0, 0.0), Align2::LEFT_CENTER, label, medium(13.5), p.accent);
+    finish(ui, p, response, plate, label, true).clicked()
+}
+
 /// Aperçu d'un message : autant de phrases entières que possible sur une ligne, et toujours au moins
 /// la première, quitte à passer à la ligne. On ne coupe jamais au milieu d'une phrase.
 fn whole_sentences(ui: &Ui, text: &str, width: f32) -> String {
@@ -1575,6 +1963,8 @@ fn whole_sentences(ui: &Ui, text: &str, width: f32) -> String {
 enum Act {
     Resend,
     Detail,
+    /// Voir qui a écrit.
+    Person,
 }
 
 /// Ce que l'on sait vraiment du sort d'un de nos messages.
@@ -1583,17 +1973,19 @@ fn passing(m: &Message, now: i64) -> (Mark, String) {
     relays.sort();
     relays.dedup();
     let (mark, text) = match m.status {
-        Status::Sending => (Mark::Waiting, "Envoi en cours…".into()),
-        Status::Delivered => (Mark::Passed, "Bien reçu".into()),
-        Status::Unconfirmed => (Mark::Doubt, "Pas de confirmation".into()),
-        Status::Failed => (Mark::Failed, "Non envoyé".into()),
+        Status::Sending => (Mark::Waiting, t!("Envoi en cours…", "Sending…", "Bezig met versturen…").into()),
+        Status::Delivered => (Mark::Passed, t!("Bien reçu", "Received", "Goed ontvangen").into()),
+        Status::Unconfirmed => (Mark::Doubt, t!("Pas de confirmation", "No confirmation", "Geen bevestiging").into()),
+        Status::Failed => (Mark::Failed, t!("Non envoyé", "Not sent", "Niet verstuurd").into()),
         // Message privé : le destinataire doit confirmer.
-        Status::Sent | Status::Received if !m.tags.is_empty() && !relays.is_empty() => (Mark::Waiting, "Relayé, en attente de confirmation…".into()),
-        Status::Sent | Status::Received if !m.tags.is_empty() => (Mark::Waiting, "En attente de confirmation…".into()),
+        Status::Sent | Status::Received if !m.tags.is_empty() && !relays.is_empty() => {
+            (Mark::Waiting, t!("Relayé, en attente de confirmation…", "Relayed, waiting for confirmation…", "Doorgegeven, wacht op bevestiging…").into())
+        }
+        Status::Sent | Status::Received if !m.tags.is_empty() => (Mark::Waiting, t!("En attente de confirmation…", "Waiting for confirmation…", "Wacht op bevestiging…").into()),
         // Canal : personne ne confirme, mais un relais qui le répète prouve qu'il est passé.
-        _ if !relays.is_empty() => (Mark::Passed, format!("Passé, repris par {} relais", relays.len())),
-        _ if now - m.seen < 30 => (Mark::Waiting, "Envoyé, en attente d'un relais…".into()),
-        _ => (Mark::Quiet, "Envoyé, aucun relais entendu".into()),
+        _ if !relays.is_empty() => (Mark::Passed, tf!("Passé, repris par {}", "Passed, repeated by {}", "Aangekomen, herhaald door {}", count_relays(relays.len()))),
+        _ if now - m.seen < 30 => (Mark::Waiting, t!("Envoyé, en attente d'un relais…", "Sent, waiting for a repeater…", "Verstuurd, wacht op een repeater…").into()),
+        _ => (Mark::Quiet, t!("Envoyé, aucun relais entendu", "Sent, no repeater heard", "Verstuurd, geen repeater gehoord").into()),
     };
     (mark, text)
 }
@@ -1613,10 +2005,16 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
     let width = ui.available_width();
     let widest = (width * 0.68).min(520.0);
     let pad = 28.0;
+    let mut person = false;
     if let Some(author) = m.author.as_ref().filter(|_| !follows) {
         ui.horizontal(|ui| {
             ui.add_space(pad + 2.0);
-            ui.label(RichText::new(author).font(medium(12.5)).color(p.accent));
+            let name = ui.add(egui::Label::new(RichText::new(author).font(medium(12.5)).color(p.accent)).selectable(false).sense(Sense::click()));
+            if name.hovered() {
+                ui.painter().hline(name.rect.x_range(), name.rect.bottom(), Stroke::new(1.0, p.accent));
+            }
+            let rect = name.rect;
+            person = finish(ui, p, name, rect, author, true).on_hover_text(t!("Voir sa fiche", "View their page", "Pagina bekijken")).clicked();
         });
         ui.add_space(3.0);
     }
@@ -1648,9 +2046,13 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
         ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
     }
     ui.painter().galley(rect.min + vec2(13.0, 9.0), text, p.ink);
-    let touch = finish(ui, p, touch, rect, &format!("Détail du message : {}", m.text), true).on_hover_text("Voir par où il est passé");
+    let touch = finish(ui, p, touch, rect, &tf!("Détail du message : {}", "Message details: {}", "Details van het bericht: {}", m.text), true).on_hover_text(t!(
+        "Voir par où il est passé",
+        "See which way it came",
+        "Bekijk langs waar het kwam"
+    ));
     touch.context_menu(|ui| {
-        if ui.button("Copier le message").clicked() {
+        if ui.button(t!("Copier le message", "Copy message", "Bericht kopiëren")).clicked() {
             ui.ctx().copy_text(m.text.clone());
             ui.close();
         }
@@ -1658,13 +2060,13 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
 
     let state = match (&passing, m.hops) {
         (Some((_, text)), _) => text.clone(),
-        (None, Some(0)) => "reçu en direct".to_owned(),
-        (None, Some(n)) => format!("via {n} relais"),
+        (None, Some(0)) => t!("reçu en direct", "received directly", "rechtstreeks ontvangen").to_owned(),
+        (None, Some(n)) => format!("via {}", count_relays(n as usize)),
         (None, None) => String::new(),
     };
     let clock = local(at).format("%H:%M").to_string();
     let meta = if state.is_empty() { clock } else { format!("{clock} · {state}") };
-    let mut act = touch.clicked().then_some(Act::Detail);
+    let mut act = if person { Some(Act::Person) } else { touch.clicked().then_some(Act::Detail) };
     ui.add_space(3.0);
     let layout = if mine { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
     ui.allocate_ui_with_layout(vec2(width, if mine { 24.0 } else { 16.0 }), layout, |ui| {
@@ -1675,7 +2077,7 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
             theme::mark(ui.painter(), p, spot.center(), *state, time);
             ui.label(RichText::new(&meta).font(medium(12.0)).color(state.color(p)));
         }
-        if trouble && online && button(ui, p, "Renvoyer", Look::Link, true).clicked() {
+        if trouble && online && button(ui, p, t!("Renvoyer", "Send again", "Opnieuw versturen"), Look::Link, true).clicked() {
             act = Some(Act::Resend);
         }
         if !mine {
@@ -1704,33 +2106,72 @@ fn fact(ui: &mut Ui, p: &Palette, label: &str, value: &str) {
 fn kind_name(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Chat => "Contact",
-        NodeKind::Repeater => "Relais",
-        NodeKind::Room => "Salon",
-        NodeKind::Sensor => "Capteur",
-        NodeKind::Unknown => "Autre",
+        NodeKind::Repeater => t!("Relais", "Repeater", "Repeater"),
+        NodeKind::Room => t!("Salon", "Room", "Chatroom"),
+        NodeKind::Sensor => t!("Capteur", "Sensor", "Sensor"),
+        NodeKind::Unknown => t!("Autre", "Other", "Andere"),
     }
 }
 
 fn kind_long(kind: NodeKind) -> &'static str {
     match kind {
-        NodeKind::Chat => "Contact, joignable par message",
-        NodeKind::Repeater => "Relais, il répète les messages du réseau",
-        NodeKind::Room => "Salon de discussion",
-        NodeKind::Sensor => "Capteur",
-        NodeKind::Unknown => "Type inconnu",
+        NodeKind::Chat => t!("Contact, joignable par message", "Contact, reachable by message", "Contact, bereikbaar met een bericht"),
+        NodeKind::Repeater => t!("Relais, il répète les messages du réseau", "Repeater, it repeats the network's messages", "Repeater, herhaalt de berichten van het netwerk"),
+        NodeKind::Room => t!("Salon de discussion", "Chat room", "Chatroom"),
+        NodeKind::Sensor => t!("Capteur", "Sensor", "Sensor"),
+        NodeKind::Unknown => t!("Type inconnu", "Unknown type", "Onbekend type"),
+    }
+}
+
+fn count_relays(n: usize) -> String {
+    match n {
+        1 => t!("1 relais", "1 repeater", "1 repeater").to_owned(),
+        _ => tf!("{n} relais", "{n} repeaters", "{n} repeaters"),
     }
 }
 
 fn hops_text(hops: Option<u8>) -> String {
     match hops {
         Some(0) => "direct".into(),
-        Some(n) => format!("via {n} relais"),
-        None => "chemin inconnu".into(),
+        Some(n) => format!("via {}", count_relays(n as usize)),
+        None => t!("chemin inconnu", "unknown path", "onbekend pad").into(),
+    }
+}
+
+fn path_text(hops: Option<u8>) -> String {
+    match hops {
+        Some(0) => t!("Direct, sans relais", "Direct, no repeater", "Rechtstreeks, geen repeater").to_owned(),
+        Some(n) => tf!("Passe par {}", "Goes through {}", "Gaat via {}", count_relays(n as usize)),
+        None => t!("Pas encore connu. Le premier message cherchera la route.", "Not known yet. The first message will look for the route.", "Nog niet bekend. Het eerste bericht zoekt de route.")
+            .to_owned(),
+    }
+}
+
+fn ago_text(t: i64) -> String {
+    tf!("Il y a {}", "{} ago", "{} geleden", ago_long(t))
+}
+
+fn last_advert(c: &Contact) -> String {
+    match heard_at(c) {
+        Some(t) => ago_text(t),
+        None if c.advert_at == 0 => t!("Pas encore reçue", "Not received yet", "Nog niet ontvangen").to_owned(),
+        None => t!("Date inconnue", "Date unknown", "Datum onbekend").to_owned(),
+    }
+}
+
+fn distance_text(km: f64) -> String {
+    if km < 1.0 {
+        format!("{} m", (km * 100.0).round() * 10.0)
+    } else {
+        format!("{} km", decimal(km, 1))
     }
 }
 
 /// Date d'écoute à l'horloge de notre module, ou `None` si elle est manifestement fausse.
 fn heard_at(c: &Contact) -> Option<i64> {
+    if c.advert_at == 0 {
+        return None;
+    }
     let limit = now() as i64 + 300;
     [c.updated_at, c.advert_at].into_iter().map(i64::from).find(|t| (1_600_000_000..=limit).contains(t))
 }
@@ -1750,12 +2191,21 @@ fn local(t: i64) -> chrono::DateTime<Local> {
 }
 
 fn day_name(t: i64) -> String {
-    const MONTHS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    const FRENCH: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    const ENGLISH: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DUTCH: [&str; 12] = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
     let day = local(t).date_naive();
     match (Local::now().date_naive() - day).num_days() {
-        0 => "Aujourd'hui".into(),
-        1 => "Hier".into(),
-        _ => format!("{} {}", day.day(), MONTHS[day.month0() as usize]),
+        0 => t!("Aujourd'hui", "Today", "Vandaag").into(),
+        1 => t!("Hier", "Yesterday", "Gisteren").into(),
+        _ => {
+            let months = match crate::lang::get() {
+                Lang::French => FRENCH,
+                Lang::English => ENGLISH,
+                Lang::Dutch => DUTCH,
+            };
+            format!("{} {}", day.day(), months[day.month0() as usize])
+        }
     }
 }
 
@@ -1763,28 +2213,28 @@ fn short_time(t: i64) -> String {
     let when = local(t);
     match (Local::now().date_naive() - when.date_naive()).num_days() {
         0 => when.format("%H:%M").to_string(),
-        1 => "Hier".into(),
-        _ => when.format("%d/%m").to_string(),
+        1 => t!("Hier", "Yesterday", "Gisteren").into(),
+        _ => when.format(t!("%d/%m", "%-d %b", "%d/%m")).to_string(),
     }
 }
 
 fn age_group(heard: Option<i64>) -> &'static str {
     match heard.map(|t| now() as i64 - t) {
-        Some(s) if s < 900 => "En ce moment",
-        Some(s) if s < 86_400 => "Dernières 24 heures",
-        Some(s) if s < 7 * 86_400 => "Cette semaine",
-        Some(_) => "Plus ancien",
-        None => "Date inconnue",
+        Some(s) if s < 900 => t!("En ce moment", "Right now", "Op dit moment"),
+        Some(s) if s < 86_400 => t!("Dernières 24 heures", "Last 24 hours", "Laatste 24 uur"),
+        Some(s) if s < 7 * 86_400 => t!("Cette semaine", "This week", "Deze week"),
+        Some(_) => t!("Plus ancien", "Older", "Ouder"),
+        None => t!("Date inconnue", "Date unknown", "Datum onbekend"),
     }
 }
 
 fn ago_short(t: i64) -> String {
     let s = (now() as i64 - t).max(0);
     match s {
-        0..=59 => "maintenant".into(),
+        0..=59 => t!("maintenant", "now", "nu").into(),
         60..=3_599 => format!("{} min", s / 60),
         3_600..=86_399 => format!("{} h", s / 3_600),
-        _ => format!("{} j", s / 86_400),
+        _ => tf!("{} j", "{} d", "{} d", s / 86_400),
     }
 }
 
@@ -1793,19 +2243,19 @@ fn ago_long(t: i64) -> String {
 }
 
 fn duration(s: i64) -> String {
-    let (n, unit) = match s {
-        0..=59 => return "moins d'une minute".into(),
-        60..=3_599 => (s / 60, "minute"),
-        3_600..=86_399 => (s / 3_600, "heure"),
-        _ => (s / 86_400, "jour"),
+    let (n, one, many) = match s {
+        0..=59 => return t!("moins d'une minute", "less than a minute", "minder dan een minuut").into(),
+        60..=3_599 => (s / 60, t!("minute", "minute", "minuut"), t!("minutes", "minutes", "minuten")),
+        3_600..=86_399 => (s / 3_600, t!("heure", "hour", "uur"), t!("heures", "hours", "uur")),
+        _ => (s / 86_400, t!("jour", "day", "dag"), t!("jours", "days", "dagen")),
     };
-    format!("{n} {unit}{}", if n > 1 { "s" } else { "" })
+    format!("{n} {}", if n > 1 { many } else { one })
 }
 
 fn decimal(value: f64, places: usize) -> String {
     let text = format!("{value:.places$}");
     let text = if places > 0 { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
-    text.replace('.', ",")
+    text.replace('.', t!(",", ".", ","))
 }
 
 fn grouped(key: &Key) -> String {
@@ -1985,6 +2435,234 @@ mod tests {
         assert!(app.probe.is_some() && app.pane == Pane::Map, "le bouton n'est pas redevenu utilisable");
     }
 
+    /// Le bandeau ouvre le fichier de ce système dans le navigateur ; « Plus tard » le fait taire pour cette version.
+    #[test]
+    fn a_new_version_is_downloaded_on_click_or_put_off() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let (found, watch) = mpsc::channel();
+        app.news.watch = Some(watch);
+        let update = crate::update::Update { version: "9.0.0".into(), file: "https://github.com/fichier.zip".into() };
+        found.send(update.clone()).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.news.found.is_some() && !app.news.asked);
+        let button = |pressed| egui::Event::PointerButton { pos: pos2(910.0, 23.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut opened = vec![];
+        for events in [vec![egui::Event::PointerMoved(pos2(910.0, 23.0))], vec![button(true)], vec![button(false)]] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(980.0, 680.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+            opened.extend(output.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(open) = c { Some(open.url) } else { None }));
+        }
+        assert!(app.news.asked);
+        assert_eq!(opened.concat(), update.file);
+        // « Fermer » est à la même place ; la même version ne revient pas.
+        click(&mut app, &ctx, pos2(930.0, 23.0));
+        found.send(update.clone()).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.news.found.is_none());
+        found.send(crate::update::Update { version: "9.0.1".into(), ..update }).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.news.found.is_some() && !app.news.asked);
+    }
+
+    /// Les contacts de la sauvegarde absents du module n'y sont remis qu'à la demande, l'un après l'autre.
+    #[test]
+    fn missing_contacts_go_back_to_the_module_on_request() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        let wait = |app: &mut App| {
+            assert!(Instant::now() < limit, "trop long");
+            frame(app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        while app.phase != Phase::Ready {
+            wait(&mut app);
+        }
+        assert_eq!(app.demo_history.contacts.len(), 9);
+        let saved = |name: &str| crate::store::Saved { name: name.into(), kind: 1, favourite: true, position: None, here: true };
+        let (one, two, known) = ([0xC1; 32], [0xC2; 32], crate::sim::key_of("Pierre"));
+        let mut data = Store::default();
+        data.history(&[7; 32]).contacts = [(hex(&one), saved("Jean")), (hex(&two), saved("Marie")), (hex(&known), saved("Pierre"))].into();
+        let step = app.restore(crate::backup::Backup { at: 1, data });
+        let backup::Step::End { missing, .. } = &step else { panic!("pas de bilan") };
+        assert_eq!(missing.len(), 2);
+        app.backup = Some(step);
+        for _ in 0..30 {
+            wait(&mut app);
+        }
+        assert!(app.live.as_ref().unwrap().node(&one).is_none(), "ajouté sans demander");
+        for y in (300..500).step_by(12) {
+            click(&mut app, &ctx, pos2(330.0, y as f32));
+            if !matches!(app.backup, Some(backup::Step::End { .. })) {
+                break;
+            }
+        }
+        assert!(matches!(app.backup, Some(backup::Step::Refill(_))));
+        while matches!(app.backup, Some(backup::Step::Refill(_))) {
+            wait(&mut app);
+        }
+        let live = app.live.as_ref().unwrap();
+        assert!([one, two].iter().all(|key| live.node(key).is_some_and(|n| n.saved && n.contact.favourite)));
+        assert_eq!(app.demo_history.contacts.len(), 11);
+    }
+
+    /// La sauvegarde relue n'est ajoutée qu'après accord, et la fenêtre se referme ensuite.
+    #[test]
+    fn a_backup_is_only_restored_once_confirmed() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let file = std::env::temp_dir().join(format!("companion-restore-{}.json", std::process::id()));
+        let mut saved = Store::default();
+        saved.history(&[7; 32]).receive(channel_conv("Public"), None, "Salut".into(), 1, 2, None, None);
+        crate::backup::write(&file, &saved, 3).unwrap();
+        let (answer, waiting) = mpsc::channel();
+        app.backup = Some(backup::Step::Waiting(backup::Goal::Restore, waiting));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(matches!(app.backup, Some(backup::Step::Waiting(..))));
+        answer.send(Some(file.clone())).unwrap();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(matches!(app.backup, Some(backup::Step::Confirm(_))) && app.store.count() == 0);
+        for y in (300..500).step_by(12) {
+            click(&mut app, &ctx, pos2(330.0, y as f32));
+            if !matches!(app.backup, Some(backup::Step::Confirm(_))) {
+                break;
+            }
+        }
+        assert!(matches!(app.backup, Some(backup::Step::End { .. })) && app.store.count() == 1);
+    }
+
+    /// Le lien collé ne part au module qu'après confirmation, puis sa fiche s'ouvre.
+    #[test]
+    fn a_pasted_contact_is_only_saved_once_confirmed() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.phase != Phase::Ready {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let key = [0xC7; 32];
+        app.start_adding(String::new());
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![egui::Event::Paste(format!("name=Jo&public_key={}", hex(&key)))]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.adding.is_some() && app.added.is_none() && app.live.as_ref().unwrap().node(&key).is_none());
+        // Le bouton « Ajouter aux contacts » : on balaie le bas de la fenêtre, là où il se trouve.
+        for y in (300..560).step_by(14) {
+            click(&mut app, &ctx, pos2(330.0, y as f32));
+            if app.added.is_some() || app.adding.is_none() {
+                break;
+            }
+        }
+        assert_eq!(app.added, Some(key), "la confirmation n'a rien envoyé");
+        while app.pane != Pane::Node(key) {
+            assert!(Instant::now() < limit, "la fiche ne s'est pas ouverte");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let node = app.live.as_ref().unwrap().node(&key).unwrap();
+        assert!(node.saved && node.contact.name == "Jo" && heard_at(&node.contact).is_none());
+    }
+
+    #[test]
+    fn numbers_and_durations_read_in_english_too() {
+        crate::lang::set(Lang::English);
+        assert_eq!((decimal(869.618, 3), duration(3_600), duration(180_000)), ("869.618".into(), "1 hour".into(), "2 days".into()));
+        assert_eq!((hops_text(Some(1)), hops_text(Some(3))), ("via 1 repeater".into(), "via 3 repeaters".into()));
+    }
+
+    #[test]
+    fn numbers_and_durations_read_in_dutch_too() {
+        crate::lang::set(Lang::Dutch);
+        assert_eq!((decimal(869.618, 3), duration(60), duration(7_200), duration(180_000)), ("869,618".into(), "1 minuut".into(), "2 uur".into(), "2 dagen".into()));
+        assert_eq!((hops_text(Some(1)), ago_text(now() as i64 - 90_000)), ("via 1 repeater".into(), "1 dag geleden".into()));
+    }
+
+    /// Du nom dans un canal jusqu'au contact enregistré, en passant par l'annonce entendue.
+    #[test]
+    fn a_name_in_a_channel_leads_to_a_contact_once_its_advert_was_heard() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.phase != Phase::Ready {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let luc = crate::sim::key_of("Luc");
+        assert!(app.live.as_ref().unwrap().node(&luc).is_some_and(|n| !n.saved && n.contact.name == "Luc"));
+        app.open_chat(channel_conv("Public"));
+        frame(&mut app, &ctx, vec![]);
+        // On descend le long des noms jusqu'à en toucher un.
+        for y in (80..420).step_by(4) {
+            click(&mut app, &ctx, pos2(SIDE + 38.0, y as f32));
+            if !app.sheet.is_empty() {
+                break;
+            }
+            app.detail = None;
+        }
+        assert!(matches!(app.sheet[..], [sheet::Who::Name(_)]), "aucun nom n'est cliquable");
+        app.sheet = vec![sheet::Who::Name("Luc".into())];
+        frame(&mut app, &ctx, vec![]);
+        for y in (300..640).step_by(12) {
+            click(&mut app, &ctx, pos2(320.0, y as f32));
+            if app.adding.is_some() || app.sheet.is_empty() {
+                break;
+            }
+        }
+        assert!(app.adding.is_some() && app.sheet.is_empty(), "la fiche n'a pas proposé d'ajouter ce contact");
+        // La fiche complète le propose aussi.
+        (app.adding, app.pane) = (None, Pane::Node(luc));
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        for y in (90..180).step_by(10) {
+            click(&mut app, &ctx, pos2(400.0, y as f32));
+            if app.adding.is_some() {
+                break;
+            }
+        }
+        assert!(app.adding.is_some(), "la fiche complète n'a pas proposé d'ajouter ce contact");
+        assert!(app.live.as_ref().unwrap().node(&luc).is_some_and(|n| !n.saved), "rien ne part avant la confirmation");
+    }
+
+    /// Une étape du parcours ouvre sa fiche, et Échap ramène au message.
+    #[test]
+    fn a_hop_opens_its_sheet_and_escape_goes_back_to_the_message() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, view: Some("detail".into()), ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.detail.is_none() {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        frame(&mut app, &ctx, vec![]);
+        let mut seen = vec![];
+        for y in (150..420).step_by(6) {
+            click(&mut app, &ctx, pos2(330.0, y as f32));
+            if let Some(who) = app.sheet.last().cloned() {
+                if !seen.contains(&who) {
+                    seen.push(who);
+                }
+                frame(&mut app, &ctx, vec![]);
+                frame(&mut app, &ctx, vec![egui::Event::Key { key: Keyboard::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+                frame(&mut app, &ctx, vec![]);
+            }
+            assert!(app.sheet.is_empty() && app.detail.is_some(), "à {y} : Échap n'est pas revenu au message, fiches {:?}, message {:?}", app.sheet, app.detail);
+        }
+        assert!(seen.iter().any(|w| matches!(w, sheet::Who::Name(_))) && seen.iter().any(|w| matches!(w, sheet::Who::Hop(_))), "{seen:?}");
+    }
+
     /// Un clic sur la carte du module, puis « Enregistrer » : le module simulé doit retenir l'endroit.
     #[test]
     fn a_click_on_the_module_map_updates_the_module() {
@@ -2031,6 +2709,8 @@ mod tests {
             for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
                 frame(&mut app, &ctx, events);
             }
+            // Au passage, un clic sur un nom ouvre une fiche : on la referme.
+            app.sheet.clear();
             if app.detail.is_some() {
                 break;
             }

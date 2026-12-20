@@ -37,7 +37,24 @@ const RELAYS: [&str; 4] = ["Relais Citadelle", "Relais Cointe", "Relais Robermon
 const CHANNEL_SNR: u8 = 22;
 const DIRECT_SNR: u8 = 28;
 
+/// Luc n'est pas dans le module : on ne le connaît que par ses messages et son annonce, signée pour de vrai.
+fn luc() -> aws_lc_rs::signature::Ed25519KeyPair {
+    aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[0x4C; 32]).expect("graine de 32 octets")
+}
+
+pub fn advert_of_luc(at: u32) -> Vec<u8> {
+    let pair = luc();
+    let about = [&[0x81u8][..], b"Luc"].concat();
+    let head = [&key_of("Luc")[..], &at.to_le_bytes()].concat();
+    let signature = pair.sign(&[&head[..], &about].concat());
+    radio(4, &["Relais Robermont", "Relais Citadelle"], CHANNEL_SNR, -70, &[&head[..], signature.as_ref(), &about].concat())
+}
+
 pub fn key_of(name: &str) -> Key {
+    if name == "Luc" {
+        use aws_lc_rs::signature::KeyPair;
+        return luc().public_key().as_ref().try_into().expect("clé de 32 octets");
+    }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut key = [0u8; 32];
     for (i, slot) in key.iter_mut().enumerate() {
@@ -127,17 +144,27 @@ pub fn start() -> Link {
         let mut place = [50_641_500i32.to_le_bytes(), 5_571_500i32.to_le_bytes()].concat();
         let mut sharing = [0, 1, 0, 0];
         let mut next_tag = 100u32;
+        // Contacts ajoutés à la main : personne derrière, donc jamais de réponse.
+        let mut added: Vec<Vec<u8>> = vec![];
         let t = now();
         let me = key_of("Balcon");
         let secret = CHANNELS[0].1;
         for (ago, text, copies) in [
-            (5_200, "Paul: Quelqu'un capte depuis Cointe ?", vec![(vec!["Relais Cointe", "Relais Citadelle"], CHANNEL_SNR, -71)]),
+            (
+                5_200,
+                t!("Paul: Quelqu'un capte depuis Cointe ?", "Paul: Can anyone hear me from Cointe?", "Paul: Hoort iemand mij vanuit Cointe?"),
+                vec![(vec!["Relais Cointe", "Relais Citadelle"], CHANNEL_SNR, -71)],
+            ),
             (
                 4_900,
-                "Pierre: Oui, très bien, un seul saut par la Citadelle.",
+                t!("Pierre: Oui, très bien, un seul saut par la Citadelle.", "Pierre: Yes, loud and clear, one hop through the Citadelle.", "Pierre: Ja, heel goed, met één sprong via de Citadelle."),
                 vec![(vec!["Relais Citadelle"], CHANNEL_SNR, -72), (vec!["Relais Citadelle", "Relais Cointe"], 6, -97), (vec!["Relais Citadelle", "Relais Robermont", "Relais Cointe"], 4, -99)],
             ),
-            (900, "Luc: Bonjour à tous, premier essai ici.", vec![(vec!["un relais resté muet", "Relais Robermont", "Relais Citadelle"], CHANNEL_SNR, -70)]),
+            (
+                900,
+                t!("Luc: Bonjour à tous, premier essai ici.", "Luc: Hello everyone, first test here.", "Luc: Hallo allemaal, eerste test hier."),
+                vec![(vec!["un relais resté muet", "Relais Robermont", "Relais Citadelle"], CHANNEL_SNR, -70)],
+            ),
         ] {
             for (relays, snr, rssi) in copies {
                 let _ = frames.send(radio(5, &relays, snr, rssi, &channel_payload(&secret, t - ago, text)));
@@ -146,13 +173,24 @@ pub fn start() -> Link {
         for seed in [1, 2] {
             let _ = frames.send(radio(2, &["Relais Citadelle"], DIRECT_SNR, -73, &direct_payload(&me, &key_of("Pierre"), seed)));
         }
+        let _ = frames.send(advert_of_luc(t - 1_000));
         let mut queue = std::collections::VecDeque::from([
-            channel(0, t - 5_200, 2, "Paul: Quelqu'un capte depuis Cointe ?"),
-            channel(0, t - 4_900, 1, "Pierre: Oui, très bien, un seul saut par la Citadelle."),
-            channel(0, t - 900, 3, "Luc: Bonjour à tous, premier essai ici."),
-            channel(1, t - 7_300, 2, "Paul: Départ samedi 9 h devant les Guillemins."),
-            direct("Pierre", t - 600, 1, "Tu as installé l'antenne ?"),
-            direct("Pierre", t - 240, 1, "Je passe ce soir si tu veux la régler."),
+            channel(0, t - 5_200, 2, t!("Paul: Quelqu'un capte depuis Cointe ?", "Paul: Can anyone hear me from Cointe?", "Paul: Hoort iemand mij vanuit Cointe?")),
+            channel(
+                0,
+                t - 4_900,
+                1,
+                t!("Pierre: Oui, très bien, un seul saut par la Citadelle.", "Pierre: Yes, loud and clear, one hop through the Citadelle.", "Pierre: Ja, heel goed, met één sprong via de Citadelle."),
+            ),
+            channel(0, t - 900, 3, t!("Luc: Bonjour à tous, premier essai ici.", "Luc: Hello everyone, first test here.", "Luc: Hallo allemaal, eerste test hier.")),
+            channel(
+                1,
+                t - 7_300,
+                2,
+                t!("Paul: Départ samedi 9 h devant les Guillemins.", "Paul: We leave Saturday at 9 am from Guillemins station.", "Paul: We vertrekken zaterdag om 9 uur aan het station Guillemins."),
+            ),
+            direct("Pierre", t - 600, 1, t!("Tu as installé l'antenne ?", "Did you put up the antenna?", "Heb je de antenne geplaatst?")),
+            direct("Pierre", t - 240, 1, t!("Je passe ce soir si tu veux la régler.", "I can drop by tonight if you want to tune it.", "Ik kom vanavond langs als je ze wilt afstellen.")),
         ]);
         // Trames différées (accusés, réponses), remises dans la file du module simulé.
         let (later_tx, mut later) = mpsc::unbounded_channel::<Later>();
@@ -182,7 +220,7 @@ pub fn start() -> Link {
                     vec![0]
                 }
                 22 => device_info(pin),
-                6 | 7 => vec![0],
+                6 | 7 | 13 => vec![0],
                 5 => [&[9u8][..], &now().to_le_bytes()].concat(),
                 8 => {
                     name = String::from_utf8_lossy(&frame[1..]).into_owned();
@@ -196,9 +234,12 @@ pub fn start() -> Link {
                     f
                 }
                 4 => {
-                    let _ = frames.send([&[2u8][..], &(NODES.len() as u32).to_le_bytes()].concat());
+                    let _ = frames.send([&[2u8][..], &((NODES.len() + added.len()) as u32).to_le_bytes()].concat());
                     for node in &NODES {
                         let _ = frames.send(contact_frame(3, node));
+                    }
+                    for body in &added {
+                        let _ = frames.send([&[3u8][..], body].concat());
                     }
                     [&[4u8][..], &now().to_le_bytes()].concat()
                 }
@@ -225,6 +266,10 @@ pub fn start() -> Link {
                     vec![0]
                 }
                 2 => match NODES.iter().find(|n| key_of(n.name)[..6] == frame[7..13]) {
+                    None if added.iter().any(|body| body[..6] == frame[7..13]) => {
+                        next_tag += 1;
+                        [&[6u8, 1][..], &next_tag.to_le_bytes(), &6000u32.to_le_bytes()].concat()
+                    }
                     None => vec![1, 2],
                     Some(node) => {
                         next_tag += 1;
@@ -247,7 +292,13 @@ pub fn start() -> Link {
                         vec![1, 6]
                     }
                 }
-                9 => vec![0],
+                9 => {
+                    if !NODES.iter().any(|n| key_of(n.name)[..] == frame[1..33]) {
+                        added.retain(|body| body[..32] != frame[1..33]);
+                        added.push(frame[1..].to_vec());
+                    }
+                    vec![0]
+                }
                 // Seul le relais le plus proche entend le module simulé.
                 36 => {
                     let tag: [u8; 4] = frame[1..5].try_into().unwrap();
@@ -283,7 +334,7 @@ fn answer(later: UnboundedSender<Later>, from: &'static str, tag: u32, text: Str
         let _ = later.send((Some(confirmed), None));
         sleep(Duration::from_millis(2200)).await;
         let _ = later.send((Some(radio(2, &["Relais Citadelle"], DIRECT_SNR, -74, &direct_payload(&key_of("Balcon"), &key_of(from), tag))), None));
-        let _ = later.send((None, Some(direct(from, now(), 1, &format!("(démo) Bien reçu : {text}")))));
+        let _ = later.send((None, Some(direct(from, now(), 1, &tf!("(démo) Bien reçu : {text}", "(demo) Got it: {text}", "(demo) Goed ontvangen: {text}")))));
     });
 }
 
@@ -302,9 +353,9 @@ fn self_info(name: &str, place: &[u8], sharing: &[u8; 4]) -> Vec<u8> {
 fn device_info(pin: u32) -> Vec<u8> {
     let mut f = vec![0x0D, 11, 175, 8];
     f.extend_from_slice(&pin.to_le_bytes());
-    padded(&mut f, "démo", 12);
-    padded(&mut f, "Module simulé", 40);
-    padded(&mut f, "démo", 20);
+    padded(&mut f, t!("démo", "demo", "demo"), 12);
+    padded(&mut f, t!("Module simulé", "Simulated module", "Gesimuleerde module"), 40);
+    padded(&mut f, t!("démo", "demo", "demo"), 20);
     f.extend_from_slice(&[0, 0]);
     f
 }

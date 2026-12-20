@@ -22,13 +22,22 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    fn from_byte(b: u8) -> Self {
+    pub fn from_byte(b: u8) -> Self {
         match b {
             1 => Self::Chat,
             2 => Self::Repeater,
             3 => Self::Room,
             4 => Self::Sensor,
             _ => Self::Unknown,
+        }
+    }
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Chat => 1,
+            Self::Repeater => 2,
+            Self::Room => 3,
+            Self::Sensor => 4,
         }
     }
 }
@@ -51,6 +60,59 @@ pub struct Contact {
 }
 
 impl Contact {
+    /// Contact saisi à la main. Sans date d'annonce : sinon le module prendrait les vraies pour des répétitions.
+    pub fn by_hand(key: &Key, kind: NodeKind, name: &str, position: Option<(f64, f64)>, now: u32) -> Self {
+        let mut body = key.to_vec();
+        // Chemin inconnu : le premier message le cherchera.
+        body.extend_from_slice(&[kind.byte(), 0, 0xFF]);
+        body.resize(CONTACT_BODY - 12, 0);
+        let (lat, lon) = position.unwrap_or_default();
+        for degrees in [lat, lon] {
+            body.extend_from_slice(&((degrees * 1e6).round() as i32).to_le_bytes());
+        }
+        body.extend_from_slice(&now.to_le_bytes());
+        let blank = Self { key: *key, kind, favourite: false, hops: None, name: String::new(), advert_at: 0, updated_at: now, position, body };
+        blank.relabelled(name, kind)
+    }
+
+    /// Même contact, avec la date de l'annonce qui l'a fait connaître.
+    pub fn announced(mut self, at: u32) -> Self {
+        if let Some(slot) = self.body.get_mut(131..135) {
+            slot.copy_from_slice(&at.to_le_bytes());
+            self.advert_at = at;
+        }
+        self
+    }
+
+    /// Même contact, sous ce nom et ce type. L'appelant a vérifié que le nom tient dans 31 octets.
+    pub fn relabelled(mut self, name: &str, kind: NodeKind) -> Self {
+        let mut field = [0; 32];
+        field.iter_mut().zip(name.bytes().take(31)).for_each(|(slot, b)| *slot = b);
+        if let Some(slot) = self.body.get_mut(99..131) {
+            slot.copy_from_slice(&field);
+            self.body[32] = kind.byte();
+        }
+        (self.name, self.kind) = (name.to_owned(), kind);
+        self
+    }
+
+    pub fn favoured(mut self, favourite: bool) -> Self {
+        if let Some(flags) = self.body.get_mut(33) {
+            *flags = *flags & !1 | favourite as u8;
+            self.favourite = favourite;
+        }
+        self
+    }
+
+    /// Même contact, dont le chemin est à rechercher.
+    pub fn without_route(mut self) -> Self {
+        if let Some(len) = self.body.get_mut(34) {
+            *len = 0xFF;
+            self.hops = None;
+        }
+        self
+    }
+
     /// Relais du chemin enregistré sur le module, du plus proche de nous au plus proche du contact.
     pub fn route(&self) -> Option<Vec<String>> {
         let len = *self.body.get(34)?;
@@ -476,6 +538,10 @@ pub mod cmd {
         v.extend_from_slice(&key[..6]);
         v.extend_from_slice(text.as_bytes());
         v
+    }
+    /// Oublie le chemin vers ce contact : le prochain message le cherchera dans tout le réseau.
+    pub fn forget_path(key: &Key) -> Vec<u8> {
+        [&[13], &key[..]].concat()
     }
     pub fn send_channel(index: u8, text: &str, at: u32) -> Vec<u8> {
         let mut v = vec![3, 0, index];

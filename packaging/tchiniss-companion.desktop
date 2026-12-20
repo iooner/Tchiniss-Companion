@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Tchiniss Companion
-Comment=Messagerie pour modules MeshCore
+Comment=Messaging for MeshCore modules
+Comment[fr]=Messagerie pour modules MeshCore
+Comment[nl]=Berichten voor MeshCore-modules
 Exec="Tchiniss Companion"
 Icon=tchiniss-companion
 StartupWMClass=Tchiniss Companion

@@ -17,6 +17,7 @@ app="$work/Tchiniss Companion.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
 lipo -create "${programs[@]}" -output "$app/Contents/MacOS/Tchiniss Companion"
 cp Info.plist "$app/Contents/"
+cp -R assets/en.lproj assets/fr.lproj assets/nl.lproj "$app/Contents/Resources/"
 cp assets/AppIcon.icns assets/Inter-OFL.txt "$app/Contents/Resources/"
 # Signature locale : sans compte développeur Apple, macOS demandera une confirmation à la première ouverture.
 codesign --force --sign - "$app"

@@ -1,0 +1,114 @@
+//! Demande à GitHub si une version plus récente est publiée. Rien n'est installé : on propose le fichier à télécharger.
+
+use serde::Deserialize;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const LATEST: &str = "https://api.github.com/repos/iooner/Tchiniss-Companion/releases/latest";
+/// Un fichier venu d'ailleurs n'est jamais proposé.
+const FILES: &str = "https://github.com/iooner/Tchiniss-Companion/releases/download/";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub version: String,
+    /// Adresse directe du fichier pour ce système.
+    pub file: String,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Le fichier que `packaging/` prépare pour ce système.
+fn file_name() -> String {
+    match std::env::consts::OS {
+        "macos" => "Tchiniss-Companion-macOS.zip".into(),
+        "windows" => "Tchiniss-Companion-Windows.zip".into(),
+        _ => format!("Tchiniss-Companion-Linux-{}.tar.gz", std::env::consts::ARCH),
+    }
+}
+
+/// `v1`, `v1.2` et `1.2.3-test` conviennent. Une version d'essai passe avant la version finale du même numéro.
+fn rank(version: &str) -> Option<([u32; 3], bool)> {
+    let version = version.trim_start_matches(['v', 'V']);
+    let (numbers, trial) = version.split_once('-').map_or((version, false), |(numbers, _)| (numbers, true));
+    let mut rank = [0; 3];
+    for (i, part) in numbers.split('.').enumerate() {
+        *rank.get_mut(i)? = part.parse().ok()?;
+    }
+    Some((rank, !trial))
+}
+
+/// Les fichiers arrivent quelques minutes après la publication : sans celui de ce système, on attend.
+fn newer(release: Release, ours: &str, file: &str) -> Option<Update> {
+    if rank(&release.tag_name)? <= rank(ours)? {
+        return None;
+    }
+    let asset = release.assets.into_iter().find(|a| a.name == file && a.browser_download_url.starts_with(FILES))?;
+    Some(Update { version: release.tag_name.trim_start_matches(['v', 'V']).to_owned(), file: asset.browser_download_url })
+}
+
+pub fn check(ours: &str) -> Result<Option<Update>, Box<dyn std::error::Error>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).user_agent(crate::USER_AGENT).build().into();
+    let answer = agent.get(LATEST).header("Accept", "application/vnd.github+json").call()?.body_mut().with_config().limit(2_000_000).read_to_vec()?;
+    Ok(newer(serde_json::from_slice(&answer)?, ours, &file_name()))
+}
+
+/// Vérifie au lancement, puis deux fois par jour tant que l'application reste ouverte.
+pub fn watch(ctx: eframe::egui::Context) -> mpsc::Receiver<Update> {
+    let (found, waiting) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("version".into()).spawn(move || loop {
+        // Sans internet, l'application fonctionne comme d'habitude : on réessaie plus tard, sans rien dire.
+        let hours = match check(env!("CARGO_PKG_VERSION")) {
+            Ok(Some(update)) => {
+                if found.send(update).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+                12
+            }
+            Ok(None) => 12,
+            Err(_) => 1,
+        };
+        std::thread::sleep(Duration::from_secs(hours * 3_600));
+    });
+    waiting
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, name: &str, address: &str) -> Release {
+        let json =
+            format!(r#"{{"tag_name":"{tag}","draft":false,"assets":[{{"name":"autre.txt","browser_download_url":"x"}},{{"name":"{name}","size":1,"browser_download_url":"{address}{name}"}}]}}"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn only_a_higher_version_is_announced() {
+        let found = |tag: &str, ours: &str| newer(release(tag, "a.zip", FILES), ours, "a.zip").map(|u| u.version);
+        for (tag, ours) in [("v1.0.1", "1.0.0"), ("v1.10.0", "1.9.3"), ("v2", "1.9.9"), ("v1.0.0", "1.0.0-test"), ("1.1", "1.0.0")] {
+            assert_eq!(found(tag, ours).as_deref(), Some(tag.trim_start_matches('v')), "{tag} après {ours}");
+        }
+        for (tag, ours) in [("v1.0.0", "1.0.0"), ("v1.0", "1.0.0"), ("v0.9.9", "1.0.0"), ("v1.0.0-test", "1.0.0"), ("essai", "1.0.0"), ("v1.2.3.4", "1.0.0"), ("", "1.0.0")] {
+            assert_eq!(found(tag, ours), None, "{tag} après {ours}");
+        }
+    }
+
+    #[test]
+    fn only_our_own_file_for_this_system_is_offered() {
+        let found = newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "a.zip").unwrap();
+        assert_eq!(found.file, format!("{FILES}a.zip"));
+        assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "b.zip"), None);
+        assert_eq!(newer(release("v2.0.0", "a.zip", "https://exemple.be/"), "1.0.0", "a.zip"), None);
+    }
+}

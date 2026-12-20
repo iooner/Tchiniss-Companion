@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
+
+mod backup;
 mod ble;
+mod card;
 mod geoloc;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
@@ -13,11 +18,14 @@ mod store;
 mod theme;
 mod trace;
 mod ui;
+mod update;
 
 use eframe::egui;
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Tchiniss Companion";
+/// Un nom générique pour les serveurs : rien sur la personne ni sur son module n'est transmis.
+pub const USER_AGENT: &str = concat!("meshcore-desktop-companion/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Default, Clone)]
 pub struct Options {
@@ -33,6 +41,8 @@ pub struct Options {
     pub view: Option<String>,
     pub theme: Option<egui::Theme>,
     pub size: Option<egui::Vec2>,
+    /// Langue imposée, sans toucher au réglage de la personne.
+    pub lang: Option<lang::Lang>,
     /// Ouvre la fenêtre « About » depuis le menu, l'enregistre dans ce fichier PDF, puis quitte.
     pub check_about: Option<PathBuf>,
 }
@@ -58,6 +68,7 @@ fn options() -> Options {
             "--view" => options.view = Some(value()),
             "--dark" => options.theme = Some(egui::Theme::Dark),
             "--light" => options.theme = Some(egui::Theme::Light),
+            "--lang" => options.lang = Some(lang::Lang::from_code(&value())),
             "--size" => {
                 options.size = value().split_once('x').and_then(|(w, h)| Some(egui::vec2(w.parse().ok()?, h.parse().ok()?)));
             }
@@ -86,6 +97,12 @@ fn main() -> eframe::Result {
             }
             _ => {}
         }
+    }
+    // Contrôle : ce que GitHub propose à qui aurait la version donnée, sans rien télécharger.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--check-update") {
+        println!("{:?}", update::check(&args.next().unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())));
+        return Ok(());
     }
     let options = options();
     #[cfg(target_os = "macos")]
@@ -211,6 +228,13 @@ fn bundle(exe: &std::path::Path) -> std::io::Result<PathBuf> {
         fs::copy(exe, part.join(&inside))?;
         fs::write(part.join("Contents/Info.plist"), include_str!("../Info.plist"))?;
         fs::write(part.join("Contents/Resources/AppIcon.icns"), include_bytes!("../assets/AppIcon.icns"))?;
+        let texts =
+            [("en", include_str!("../assets/en.lproj/InfoPlist.strings")), ("fr", include_str!("../assets/fr.lproj/InfoPlist.strings")), ("nl", include_str!("../assets/nl.lproj/InfoPlist.strings"))];
+        for (language, texts) in texts {
+            let folder = part.join(format!("Contents/Resources/{language}.lproj"));
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("InfoPlist.strings"), texts)?;
+        }
         let signed = std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&part).output()?;
         if !signed.status.success() {
             return Err(std::io::Error::other("signature"));

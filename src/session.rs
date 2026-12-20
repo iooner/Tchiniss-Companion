@@ -29,6 +29,7 @@ pub enum Command {
     SetPin(u32),
     Reboot,
     SaveContact(Contact),
+    ForgetPath(Key),
     TestLink { tag: u32, hash: Vec<u8> },
     SetPosition { lat: f64, lon: f64 },
     SetSharing(Sharing),
@@ -146,13 +147,18 @@ enum Fail {
 impl Fail {
     fn explain(&self) -> String {
         match self {
-            Fail::Lost => "La liaison avec le module est coupée.".into(),
-            Fail::Timeout => "Le module n'a pas répondu.".into(),
+            Fail::Lost => t!("La liaison avec le module est coupée.", "The link with the module is down.", "De verbinding met de module is weg.").into(),
+            Fail::Timeout => t!("Le module n'a pas répondu.", "The module did not respond.", "De module heeft niet geantwoord.").into(),
             Fail::Write(why) => why.clone(),
-            Fail::Refused(1) => "Ce module ne prend pas en charge cette action.".into(),
-            Fail::Refused(2) => "Le module ne connaît pas ce destinataire.".into(),
-            Fail::Refused(3) => "La file d'envoi du module est pleine. Réessayez dans un instant.".into(),
-            Fail::Refused(code) => format!("Le module a refusé la demande (code {code})."),
+            Fail::Refused(1) => t!("Ce module ne prend pas en charge cette action.", "This module does not support this action.", "Deze module ondersteunt deze actie niet.").into(),
+            Fail::Refused(2) => t!("Le module ne connaît pas ce destinataire.", "The module does not know this recipient.", "De module kent deze ontvanger niet.").into(),
+            Fail::Refused(3) => t!(
+                "La file d'envoi du module est pleine. Réessayez dans un instant.",
+                "The module's sending queue is full. Try again in a moment.",
+                "De verzendwachtrij van de module is vol. Probeer het zo meteen opnieuw."
+            )
+            .into(),
+            Fail::Refused(code) => tf!("Le module a refusé la demande (code {code}).", "The module refused the request (code {code}).", "De module heeft het verzoek geweigerd (code {code})."),
         }
     }
 }
@@ -352,6 +358,7 @@ impl<F: Fn(Event)> Session<F> {
 
     async fn execute(&mut self, command: Command) -> Result<(), Fail> {
         let is_ok = |f: &Frame| matches!(f, Frame::Ok);
+        let saving = matches!(command, Command::SaveContact(_));
         let result = match command {
             Command::SendDirect { msg, key, text, at, attempt } => {
                 let reply = self.request(cmd::send_direct(&key, &text, at, attempt), REPLY, |f| matches!(f, Frame::Sent { .. })).await;
@@ -362,7 +369,11 @@ impl<F: Fn(Event)> Session<F> {
                 return self.report_send(msg, reply);
             }
             Command::Advert { whole_mesh } => self.request(cmd::advert(whole_mesh), REPLY, is_ok).await.map(|_| {
-                let who = if whole_mesh { "Annonce envoyée à tout le réseau." } else { "Annonce envoyée aux voisins directs." };
+                let who = if whole_mesh {
+                    t!("Annonce envoyée à tout le réseau.", "Advert sent to the whole network.", "Aankondiging naar het hele netwerk verstuurd.")
+                } else {
+                    t!("Annonce envoyée aux voisins directs.", "Advert sent to direct neighbours.", "Aankondiging naar de directe buren verstuurd.")
+                };
                 (self.emit)(Event::Notice(who.into()));
             }),
             Command::Refresh => {
@@ -377,7 +388,9 @@ impl<F: Fn(Event)> Session<F> {
                 Err(fail) => Err(fail),
             },
             Command::SetPosition { lat, lon } => match self.request(cmd::set_position(lat, lon), REPLY, is_ok).await {
-                Ok(_) => self.identity().await.map(|_| (self.emit)(Event::Notice("Position enregistrée dans le module.".into()))),
+                Ok(_) => {
+                    self.identity().await.map(|_| (self.emit)(Event::Notice(t!("Position enregistrée dans le module.", "Position saved to the module.", "Positie opgeslagen in de module.").into())))
+                }
                 Err(fail) => Err(fail),
             },
             Command::SetSharing(sharing) => match self.request(cmd::set_sharing(sharing), REPLY, is_ok).await {
@@ -390,6 +403,8 @@ impl<F: Fn(Event)> Session<F> {
             Command::SaveContact(contact) => self.request(cmd::save_contact(&contact.body), REPLY, is_ok).await.map(|_| {
                 (self.emit)(Event::Contact { contact, saved: true });
             }),
+            // Un refus n'empêche pas d'envoyer : le message suivra alors l'ancien chemin.
+            Command::ForgetPath(key) => keep_going(self.request(cmd::forget_path(&key), REPLY, is_ok).await.map(|_| ())),
             Command::TestLink { tag, hash } => {
                 let reply = self.request(cmd::test_link(tag, &hash), REPLY, |f| matches!(f, Frame::Sent { tag: t, .. } if *t == tag)).await;
                 if reply.is_err() {
@@ -404,7 +419,11 @@ impl<F: Fn(Event)> Session<F> {
             Command::Scan | Command::StopScan | Command::Connect { .. } | Command::Demo | Command::Disconnect => Ok(()),
         };
         if let Err(fail) = &result {
-            (self.emit)(Event::Notice(fail.explain()));
+            let why = match fail {
+                Fail::Refused(3) if saving => full(),
+                _ => fail.explain(),
+            };
+            (self.emit)(Event::Notice(why));
         }
         result
     }
@@ -478,10 +497,14 @@ impl<F: Fn(Event)> Session<F> {
             Frame::Trace { tag, snrs } if snrs.len() > 1 => (self.emit)(Event::LinkTested { tag, snr: snrs[0] }),
             Frame::NewAdvert(contact) => (self.emit)(Event::Contact { contact, saved: false }),
             Frame::ContactDeleted(key) => (self.emit)(Event::ContactRemoved(key)),
-            Frame::ContactsFull => (self.emit)(Event::Notice("La mémoire des contacts du module est pleine.".into())),
+            Frame::ContactsFull => (self.emit)(Event::Notice(full())),
             _ => {}
         }
     }
+}
+
+fn full() -> String {
+    t!("La mémoire des contacts du module est pleine.", "The module's contact memory is full.", "Het contactgeheugen van de module is vol.").into()
 }
 
 /// Une information manquante n'empêche pas d'utiliser le module ; une coupure, si.
@@ -556,6 +579,18 @@ mod tests {
         assert!(tag.is_some());
         assert!(events.iter().any(|e| matches!(e, Event::Delivered { tag: t, .. } if Some(*t) == tag)));
         assert!(events.iter().any(|e| matches!(e, Event::Direct { text, .. } if text.contains("Bonjour"))));
+    }
+
+    /// Un contact ajouté à la main : gardé, relu à la synchronisation suivante, et joignable.
+    #[tokio::test(start_paused = true)]
+    async fn a_contact_added_by_hand_stays_in_the_module() {
+        let key = [0xC7; 32];
+        let contact = Contact::by_hand(&key, crate::protocol::NodeKind::Chat, "🇧🇪 Jo", None, now());
+        let send = Command::SendDirect { msg: 8, key, text: "?".into(), at: now(), attempt: 0 };
+        let events = with_ready_session(vec![(10, Command::SaveContact(contact.clone())), (1, Command::Refresh), (2, send)], 20).await;
+        let seen: Vec<&Contact> = events.iter().filter_map(|e| if let Event::Contact { contact, saved: true } = e { Some(contact) } else { None }).filter(|c| c.key == key).collect();
+        assert_eq!(seen, [&contact, &contact]);
+        assert!(events.iter().any(|e| matches!(e, Event::Sent { msg: 8, flood: true, .. })));
     }
 
     #[tokio::test(start_paused = true)]
