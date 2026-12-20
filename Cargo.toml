@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.96"
 publish = false
 description = "Application de bureau épurée pour modules MeshCore Companion en Bluetooth"
+license = "MIT"
 
 [dependencies]
 eframe = "0.38.1"
