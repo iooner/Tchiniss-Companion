@@ -1,4 +1,4 @@
-//! Menu macOS : le nom de l'application et la fenêtre « About ».
+//! Menu macOS : le nom de l'application et la fenêtre « About ». Aussi la pastille de l'icône du Dock.
 
 use crate::ui::about::{Piece, CREDIT};
 use crate::APP_NAME;
@@ -25,6 +25,16 @@ define_class!(
 fn app() -> Retained<AnyObject> {
     // SAFETY : l'application partagée existe toujours ; appelé depuis le fil principal.
     unsafe { msg_send![class!(NSApplication), sharedApplication] }
+}
+
+/// Nombre affiché sur l'icône du Dock, comme le fait Mail. Rien à zéro.
+pub fn badge(count: u32) {
+    let label = (count > 0).then(|| NSString::from_str(&if count > 999 { "999+".to_owned() } else { count.to_string() }));
+    // SAFETY : sélecteurs publics de NSApplication et NSDockTile ; une étiquette nulle enlève la pastille. Fil principal.
+    unsafe {
+        let tile: Retained<AnyObject> = msg_send![&*app(), dockTile];
+        let _: () = msg_send![&*tile, setBadgeLabel: label.as_deref()];
+    }
 }
 
 /// À appeler avant la création de la fenêtre : le menu reprend ce nom pour About, Hide et Quit.

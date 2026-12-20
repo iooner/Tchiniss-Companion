@@ -30,6 +30,7 @@
 
 # Fait
 
+- [x] Nombre de messages non lus sur l'icône du Dock (macOS)
 - [x] Mises à jour automatiques, installées à la fermeture de l'app
 - [x] Fenêtre « Quoi de neuf » après une mise à jour
 - [x] Réglages : sauvegarde, recherche de mises à jour et nouveautés

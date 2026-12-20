@@ -4,7 +4,7 @@ use super::*;
 use crate::update::rank;
 
 /// Version des dernières nouveautés. Une version qui ne change rien de visible garde celles d'avant.
-const ABOUT: &str = "1.1.3";
+const ABOUT: &str = "1.1.4";
 
 struct Note {
     /// Version qui l'a apportée : qui en saute une voit aussi ce qu'elle changeait.
@@ -14,8 +14,17 @@ struct Note {
 }
 
 /// Trois à cinq nouveautés, sans détail technique : un titre et une phrase. Les plus anciennes s'en vont.
-fn notes() -> [Note; 4] {
+fn notes() -> [Note; 5] {
     [
+        Note {
+            since: "1.1.4",
+            title: t!("Pastille sur l'icône", "Badge on the icon", "Bolletje op het icoon"),
+            text: t!(
+                "Sur Mac, l'icône de l'application dans le Dock montre combien de messages vous n'avez pas encore lus.",
+                "On a Mac, the app's icon in the Dock shows how many messages you have not read yet.",
+                "Op een Mac toont het icoon van de app in het Dock hoeveel berichten je nog niet hebt gelezen."
+            ),
+        },
         Note {
             since: "1.1.3",
             title: t!("Mises à jour automatiques", "Automatic updates", "Automatische updates"),
@@ -115,6 +124,6 @@ mod tests {
         assert!(rank(ABOUT) <= rank(crate::VERSION), "nouveautés d'une version qui n'existe pas encore");
         assert_eq!(notes().iter().map(|n| rank(n.since)).max(), Some(rank(ABOUT)));
         let count = |seen| unseen(seen).len();
-        assert_eq!((count(None), count(Some("1.1.0")), count(Some("1.1.2")), count(Some(ABOUT))), (4, 4, 1, 4));
+        assert_eq!((count(None), count(Some("1.1.0")), count(Some("1.1.2")), count(Some("1.1.3")), count(Some(ABOUT))), (5, 5, 2, 1, 5));
     }
 }

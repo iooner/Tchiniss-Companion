@@ -174,7 +174,7 @@ pub struct App {
     whats_new: bool,
     /// La personne regarde l'application. Sinon, même la conversation ouverte compte comme non lue.
     watched: bool,
-    /// Nombre de messages non lus affiché dans le titre de la fenêtre.
+    /// Nombre de messages non lus affiché dans le titre de la fenêtre et sur l'icône du Dock.
     title_unread: u32,
     /// L'apparence vient d'être reprise d'une sauvegarde.
     new_shade: bool,
@@ -1885,6 +1885,11 @@ impl App {
             self.title_unread = unread;
             let title = if unread > 0 { format!("({unread}) {}", crate::APP_NAME) } else { crate::APP_NAME.to_owned() };
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            // Une capture ou un contrôle ne passe pas par le Dock.
+            #[cfg(all(target_os = "macos", not(test)))]
+            if self.options.screenshot.is_none() && self.options.check_about.is_none() {
+                crate::mac_about::badge(unread);
+            }
         }
     }
 

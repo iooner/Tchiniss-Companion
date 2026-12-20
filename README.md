@@ -23,7 +23,7 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 - Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
 - Sauvegarde les conversations, les contacts et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts peuvent aussi être remis dans un module remplacé ou réinitialisé.
 - Se met à jour seule : une nouvelle version se télécharge en arrière-plan, s'installe quand vous quittez l'application, puis montre ce qui a changé.
-- Affiche le nombre de messages non lus dans le titre de la fenêtre.
+- Affiche le nombre de messages non lus dans le titre de la fenêtre et, sur macOS, sur l'icône du Dock.
 - Met l'horloge du module à l'heure, à chaque connexion ou sur demande.
 - Parle français, néerlandais et anglais.
 - Propose un mode démo, « Essayer sans module », qui ne demande aucun matériel.
@@ -95,7 +95,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.4` après `v1.1.3`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.4`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.5` après `v1.1.4`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.5`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
 
 Attention : une release publiée s'installe **sans rien demander** chez toutes les personnes qui ont l'application. Avant de remplacer l'ancienne version, l'application contrôle l'empreinte du fichier annoncée par GitHub et vérifie que la nouvelle démarre. Les fichiers ne portent pas de signature : la sécurité repose donc sur l'accès au compte GitHub. Pour retirer une version, supprimez sa release. Ceux qui l'ont déjà installée la gardent jusqu'à la suivante.
 
