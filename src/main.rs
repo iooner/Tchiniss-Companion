@@ -7,6 +7,7 @@ mod backup;
 mod ble;
 mod card;
 mod geoloc;
+mod install;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod mac_about;
@@ -23,6 +24,7 @@ mod update;
 use eframe::egui;
 use std::path::PathBuf;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_NAME: &str = "Tchiniss Companion";
 /// Un nom générique pour les serveurs : rien sur la personne ni sur son module n'est transmis.
 pub const USER_AGENT: &str = concat!("meshcore-desktop-companion/", env!("CARGO_PKG_VERSION"));
@@ -45,6 +47,8 @@ pub struct Options {
     pub lang: Option<lang::Lang>,
     /// Ouvre la fenêtre « About » depuis le menu, l'enregistre dans ce fichier PDF, puis quitte.
     pub check_about: Option<PathBuf>,
+    /// Avec `--demo`, se met à jour depuis le numéro donné puis quitte. Sans elle, le fait sans fenêtre.
+    pub check_install: Option<String>,
 }
 
 impl Options {
@@ -62,6 +66,7 @@ fn options() -> Options {
         match arg.to_string_lossy().as_ref() {
             "--screenshot" => options.screenshot = args.next().map(PathBuf::from),
             "--check-about" => options.check_about = args.next().map(PathBuf::from),
+            "--check-install" => options.check_install = Some(value()),
             "--demo" => options.demo = true,
             "--probe" => options.probe = true,
             "--check" => options.check = true,
@@ -105,6 +110,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let options = options();
+    if let Some(ours) = options.check_install.as_ref().filter(|_| !options.demo) {
+        println!("{:?}", update::check_install(ours));
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     if options.screenshot.is_none() {
         own_permissions();
@@ -125,6 +134,12 @@ fn main() -> eframe::Result {
     mac_about::name_process();
     if !options.private() {
         store::adopt_old_folder();
+        // L'ordinateur s'est éteint avant que l'application ne soit quittée : la version prête s'installe maintenant.
+        if let Ok(place) = install::Place::find() {
+            if matches!(place.apply(VERSION), Ok(Some(_))) && place.relaunch().is_ok() {
+                return Ok(());
+            }
+        }
     }
 
     let quiet = options.screenshot.is_some() || options.check_about.is_some();

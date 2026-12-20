@@ -88,7 +88,7 @@ impl App {
         let (rect, color, response) = segment(ui, plate(ui, middle - size.x / 2.0, 1), 0, label, false);
         gear(ui.painter(), rect.center(), color);
         if response.on_hover_text(label).clicked() {
-            self.settings = Some(Default::default());
+            self.settings = true;
         }
 
         let at = plate(ui, bar.right() - size.x * Lang::ALL.len() as f32, Lang::ALL.len());

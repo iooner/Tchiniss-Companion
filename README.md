@@ -22,7 +22,7 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 - Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation.
 - Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
 - Sauvegarde les conversations, les contacts et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts peuvent aussi être remis dans un module remplacé ou réinitialisé.
-- Signale une nouvelle version, propose de la télécharger et montre ce qui a changé.
+- Se met à jour seule : une nouvelle version se télécharge en arrière-plan, s'installe quand vous quittez l'application, puis montre ce qui a changé.
 - Affiche le nombre de messages non lus dans le titre de la fenêtre.
 - Met l'horloge du module à l'heure, à chaque connexion ou sur demande.
 - Parle français, néerlandais et anglais.
@@ -46,9 +46,11 @@ Une petite barre, en bas de la fenêtre, permet de choisir la langue et l'appare
 
 Téléchargez le fichier de votre système dans la page « Releases » du projet.
 
-- **macOS** (Apple et Intel) : ouvrez le zip, puis glissez « Tchiniss Companion » dans Applications. L'application n'est pas signée par un compte développeur Apple. À la première ouverture, macOS la bloque : allez dans Réglages Système, Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ».
+- **macOS** (Apple et Intel) : ouvrez le zip, puis glissez « Tchiniss Companion » dans Applications. Les mises à jour automatiques ne fonctionnent pas tant qu'elle reste dans Téléchargements. L'application n'est pas signée par un compte développeur Apple. À la première ouverture, macOS la bloque : allez dans Réglages Système, Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ».
 - **Windows** : ouvrez le zip et lancez « Tchiniss Companion ». Si Windows affiche un avertissement, choisissez « Informations complémentaires », puis « Exécuter quand même ».
 - **Linux** : décompressez l'archive et lancez « Tchiniss Companion ». Elle est construite sous Ubuntu 24.04, et un système plus ancien peut la refuser.
+
+Les versions suivantes s'installent seules, à partir de la 1.1.3. Si l'application se trouve dans un dossier protégé, comme `/opt` ou `Program Files`, elle vous propose de les télécharger.
 
 ### Depuis le code
 
@@ -77,7 +79,7 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
   - Windows : `%APPDATA%\Tchiniss Companion`
 - Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts. Les canaux et la clé privée du module n'y sont pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
-- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version. Aucun message, contact ni position du module n'est envoyé.
+- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version, et télécharge celle-ci si elle est plus récente. Aucun message, contact ni position du module n'est envoyé.
 - La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
 - Le module ne joint sa position à ses annonces que si vous activez ce partage.
 
@@ -93,7 +95,9 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.3` après `v1.1.2`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.3`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. Le message apparaît une fois les fichiers joints. Les « pre-release » ne sont jamais signalées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.4` après `v1.1.3`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.4`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
+
+Attention : une release publiée s'installe **sans rien demander** chez toutes les personnes qui ont l'application. Avant de remplacer l'ancienne version, l'application contrôle l'empreinte du fichier annoncée par GitHub et vérifie que la nouvelle démarre. Les fichiers ne portent pas de signature : la sécurité repose donc sur l'accès au compte GitHub. Pour retirer une version, supprimez sa release. Ceux qui l'ont déjà installée la gardent jusqu'à la suivante.
 
 ### Organisation du code
 
@@ -110,6 +114,7 @@ L'application signale une release à ceux qui ont un numéro **plus petit** : po
 | `src/store.rs` | Enregistrement des conversations |
 | `src/backup.rs` | Fichier de sauvegarde |
 | `src/update.rs` | Recherche d'une nouvelle version sur GitHub |
+| `src/install.rs` | Téléchargement, contrôle et mise en place d'une nouvelle version |
 | `src/ui.rs`, `src/ui/` | Écrans |
 
 Options utiles : `--demo` ouvre le module simulé, et `--demo --view map --screenshot image.png` enregistre un écran puis quitte. `--lang fr`, `--lang en` ou `--lang nl` impose la langue. `TCHINISS_DATA` change le dossier des données.

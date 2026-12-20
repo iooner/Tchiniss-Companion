@@ -168,7 +168,9 @@ pub struct App {
     added: Option<Key>,
     backup: Option<backup::Step>,
     news: update::News,
-    settings: Option<settings::Lookup>,
+    /// Place où s'installent les mises à jour, si c'est possible.
+    installer: Result<crate::install::Place, crate::install::Why>,
+    settings: bool,
     whats_new: bool,
     /// La personne regarde l'application. Sinon, même la conversation ouverte compte comme non lue.
     watched: bool,
@@ -209,10 +211,16 @@ impl App {
         store.settle();
         let first_time = store.last.is_none() && store.modules.is_empty();
         let whats_new = !private && whatsnew::due(store.seen.as_deref(), first_time);
-        let noted = whats_new || store.seen.as_deref() == Some(env!("CARGO_PKG_VERSION"));
+        let noted = whats_new || store.seen.as_deref() == Some(crate::VERSION);
+        let fresh = !private && !noted && store.seen.as_deref().is_some_and(|seen| crate::update::rank(seen) < crate::update::rank(crate::VERSION));
         if !noted {
-            store.seen = Some(env!("CARGO_PKG_VERSION").into());
+            store.seen = Some(crate::VERSION.into());
         }
+        // Une démonstration ne touche pas à l'application, sauf pour contrôler justement son remplacement.
+        let installs = (!private || options.check_install.is_some()) && !cfg!(test);
+        let installer = if installs { crate::install::Place::find() } else { Err(crate::install::Why::Homemade) };
+        let ours = options.check_install.clone().unwrap_or_else(|| crate::VERSION.into());
+        let watch = installs.then(|| crate::update::watch(ctx.clone(), ours, installer.clone()));
         if options.screenshot.is_some() {
             // Une fenêtre jamais dessinée (écran verrouillé, par exemple) n'appelle plus rien : ce fil le signale à sa place.
             let _ = std::thread::Builder::new().name("garde".into()).spawn(|| {
@@ -261,8 +269,9 @@ impl App {
             adding: None,
             added: None,
             backup: None,
-            news: update::News { watch: (!private && !cfg!(test)).then(|| crate::update::watch(ctx.clone())), ..Default::default() },
-            settings: None,
+            news: update::News { watch, fresh, ..Default::default() },
+            installer,
+            settings: false,
             whats_new,
             watched: true,
             title_unread: 0,
@@ -1610,6 +1619,9 @@ impl App {
 
     /// Place l'application sur un écran donné, pour vérifier son apparence.
     fn stage(&mut self, ctx: &egui::Context) {
+        use crate::install::Why;
+        use crate::update::{State, Update};
+        let manual = |why| State::Manual(Update { version: "9.0.0".into(), file: String::new(), digest: None }, why);
         let Some(view) = self.options.view.clone() else { return };
         match view.as_str() {
             "pairing" => self.phase = Phase::Pairing,
@@ -1628,16 +1640,34 @@ impl App {
                     .into(),
                 );
             }
-            "update" | "update-asked" => {
-                self.news.found = Some(crate::update::Update { version: "1.1.0".into(), file: String::new() });
-                self.news.asked = view == "update-asked";
+            "update" => self.news.hear(State::Ready("9.0.0".into())),
+            "update-manual" => self.news.hear(manual(Why::Homemade)),
+            "update-moved" => self.news.hear(manual(Why::Moved)),
+            "update-failed" => self.news.hear(manual(Why::Failed)),
+            "update-asked" => {
+                self.news.hear(manual(Why::Homemade));
+                self.news.asked = true;
             }
-            "settings" => self.settings = Some(Default::default()),
-            "settings-latest" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Latest)),
-            "settings-soon" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Soon("1.3.0".into()))),
-            "settings-found" => self.settings = Some(settings::Lookup::Said(crate::update::Answer::Ready(crate::update::Update { version: "1.3.0".into(), file: String::new() }))),
+            "update-done" => self.news.fresh = true,
+            "settings" => self.settings = true,
+            "settings-latest" | "settings-moved" | "settings-soon" | "settings-fetching" | "settings-ready" | "settings-failed" => {
+                self.settings = true;
+                if view == "settings-moved" {
+                    self.installer = Err(Why::Moved);
+                }
+                self.news.hear(match view.as_str() {
+                    "settings-soon" => State::Soon("9.0.0".into()),
+                    "settings-fetching" => State::Fetching("9.0.0".into()),
+                    "settings-ready" => State::Ready("9.0.0".into()),
+                    "settings-failed" => manual(Why::Failed),
+                    _ => State::Latest,
+                });
+            }
             // Interroge vraiment GitHub.
-            "settings-ask" => self.settings = Some(settings::Lookup::Asking(crate::update::ask(ctx.clone()))),
+            "settings-ask" => {
+                self.settings = true;
+                self.look_for_update(ctx);
+            }
             "whats-new" => self.whats_new = true,
             "backup" => self.backup = Some(backup::Step::Choice),
             // Ouvre la vraie fenêtre de fichier du système.
@@ -1824,6 +1854,7 @@ impl eframe::App for App {
         if self.live.as_ref().is_some_and(|l| !l.demo) {
             std::thread::sleep(Duration::from_millis(300));
         }
+        self.install_update();
     }
 }
 
@@ -1862,7 +1893,19 @@ impl App {
         self.check_about(ctx);
         self.watch_probe(ctx);
         self.watch_place();
+        let before = self.options.check_install.as_ref().map(|_| self.news.state.clone());
         self.news.read();
+        if let Some(before) = before {
+            if before != self.news.state {
+                println!("mise à jour : {:?}", self.news.state);
+            }
+            if ctx.input(|i| i.viewport().close_requested()) {
+                println!("fermeture demandée");
+            }
+            if matches!(self.news.state, crate::update::State::Ready(_)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         self.count_unread(ctx);
         if let Some((exe, launched)) = self.program.as_ref().filter(|_| !self.outdated) {
             self.outdated = built_at(exe).is_some_and(|t| t != *launched);
@@ -2532,40 +2575,48 @@ mod tests {
         assert_eq!(show(&mut app, true), "Tchiniss Companion");
     }
 
-    /// La roue dentée mène à la réponse de GitHub, et « Télécharger » confie le fichier au navigateur.
+    /// Une version prête s'installe à la fermeture ; le bouton du bandeau ferme et rouvre l'application.
     #[test]
-    fn an_update_asked_for_is_shown_even_if_it_was_put_off() {
+    fn a_ready_version_is_announced_and_restarts_on_click() {
+        use crate::update::State;
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
-        let update = crate::update::Update { version: "9.0.0".into(), file: "https://github.com/fichier.zip".into() };
+        frame(&mut app, &ctx, vec![]);
+        app.news.hear(State::Fetching("9.0.0".into()));
+        frame(&mut app, &ctx, vec![]);
+        let empty = Rect::from_min_size(pos2(0.0, 0.0), vec2(980.0, 680.0));
+        let band = |app: &mut App| {
+            let mut left = empty;
+            let input = egui::RawInput { screen_rect: Some(empty), ..Default::default() };
+            ctx.run_ui(input, |ui| left = app.update_band(ui, empty)).textures_delta.clear();
+            left.top()
+        };
+        assert_eq!(band(&mut app), 0.0, "un téléchargement se fait sans rien dire");
+        app.news.hear(State::Ready("9.0.0".into()));
+        assert!(band(&mut app) > 0.0 && !app.news.restart);
+        click(&mut app, &ctx, pos2(900.0, 23.0));
+        assert!(app.news.restart);
+
+        // « Plus tard » le fait taire pour cette version, pas pour la suivante ni si la personne redemande.
         app.news.later = Some("9.0.0".into());
-        let (answer, waiting) = mpsc::channel();
-        app.settings = Some(settings::Lookup::Asking(waiting));
-        frame(&mut app, &ctx, vec![]);
-        assert!(matches!(app.settings, Some(settings::Lookup::Asking(_))) && app.news.found.is_none());
-        answer.send(Some(crate::update::Answer::Ready(update.clone()))).unwrap();
-        frame(&mut app, &ctx, vec![]);
-        assert!(matches!(app.settings, Some(settings::Lookup::Said(_))) && app.news.found == Some(update));
-        // Sans réponse, la fenêtre le dit au lieu d'attendre toujours.
-        let (answer, waiting) = mpsc::channel();
-        app.settings = Some(settings::Lookup::Asking(waiting));
-        answer.send(None).unwrap();
-        frame(&mut app, &ctx, vec![]);
-        assert!(matches!(app.settings, Some(settings::Lookup::Failed)));
+        assert_eq!(band(&mut app), 0.0);
+        app.news.hear(State::Ready("9.0.1".into()));
+        assert!(band(&mut app) > 0.0);
+        // Une démonstration ne remplace jamais l'application.
+        assert!(app.installer.is_err());
     }
 
-    /// Le bandeau ouvre le fichier de ce système dans le navigateur ; « Plus tard » le fait taire pour cette version.
+    /// Quand elle ne peut pas s'installer seule, le bandeau ouvre le fichier de ce système dans le navigateur.
     #[test]
-    fn a_new_version_is_downloaded_on_click_or_put_off() {
+    fn a_version_that_cannot_install_itself_is_downloaded_on_click() {
+        use crate::update::{State, Update};
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
-        let (found, watch) = mpsc::channel();
-        app.news.watch = Some(watch);
-        let update = crate::update::Update { version: "9.0.0".into(), file: "https://github.com/fichier.zip".into() };
-        found.send(update.clone()).unwrap();
+        let update = Update { version: "9.0.0".into(), file: "https://github.com/fichier.zip".into(), digest: None };
+        let manual = State::Manual(update.clone(), crate::install::Why::Homemade);
+        app.news.hear(manual.clone());
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![]);
-        assert!(app.news.found.is_some() && !app.news.asked);
         let button = |pressed| egui::Event::PointerButton { pos: pos2(910.0, 23.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let mut opened = vec![];
         for events in [vec![egui::Event::PointerMoved(pos2(910.0, 23.0))], vec![button(true)], vec![button(false)]] {
@@ -2574,16 +2625,14 @@ mod tests {
             output.textures_delta.clear();
             opened.extend(output.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(open) = c { Some(open.url) } else { None }));
         }
-        assert!(app.news.asked);
         assert_eq!(opened.concat(), update.file);
+        // La vérification suivante redit la même chose : le bandeau garde son explication.
+        app.news.hear(manual.clone());
+        assert!(app.news.asked);
         // « Fermer » est à la même place ; la même version ne revient pas.
         click(&mut app, &ctx, pos2(930.0, 23.0));
-        found.send(update.clone()).unwrap();
-        frame(&mut app, &ctx, vec![]);
-        assert!(app.news.found.is_none());
-        found.send(crate::update::Update { version: "9.0.1".into(), ..update }).unwrap();
-        frame(&mut app, &ctx, vec![]);
-        assert!(app.news.found.is_some() && !app.news.asked);
+        app.news.hear(manual);
+        assert_eq!(app.news.later.as_deref(), Some("9.0.0"));
     }
 
     /// Les contacts de la sauvegarde absents du module n'y sont remis qu'à la demande, l'un après l'autre.

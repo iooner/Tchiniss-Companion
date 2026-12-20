@@ -4,6 +4,7 @@
 
 - [ ] Remettre les contacts d'une sauvegarde dans le module
 - [ ] Renvoyer un message privé par un nouveau chemin
+- [ ] Mise à jour automatique sur un vrai Windows et un vrai Linux
 
 ## Module et relais
 
@@ -24,11 +25,12 @@
 - [ ] Logo près de l'horloge, sur Windows et macOS
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
-- [ ] Installer la mise à jour sans passer par le navigateur, avec vérification par une clé de signature
+- [ ] Signer les mises à jour avec une clé, si d'autres personnes publient un jour des versions
 - [ ] Télémétrie de l'app (« call home »). À prévoir avec un accord demandé d'abord et la liste de ce qui est envoyé : clé publique du module, version, système et langue. Jamais de message ni de position.
 
 # Fait
 
+- [x] Mises à jour automatiques, installées à la fermeture de l'app
 - [x] Fenêtre « Quoi de neuf » après une mise à jour
 - [x] Réglages : sauvegarde, recherche de mises à jour et nouveautés
 - [x] Bouton pour mettre le module à l'heure
