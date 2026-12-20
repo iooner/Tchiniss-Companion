@@ -1,0 +1,65 @@
+name: Version à télécharger
+
+# À chaque « release » publiée sur GitHub, construit l'application pour les trois systèmes et l'y joint.
+# « Run workflow », dans l'onglet Actions, fait un essai sans rien publier.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Le numéro de version vient du nom de la release, par exemple v1.0.0. Vide pour un essai.
+  TAG: ${{ github.event.release.tag_name }}
+  # Version du compilateur avec laquelle tout a été essayé.
+  RUST: "1.100.1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos
+            runner: macos-latest
+          - system: linux
+            runner: ubuntu-24.04
+          - system: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - if: matrix.system == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - if: env.TAG != ''
+        run: bash packaging/version.sh "$TAG"
+      - run: bash packaging/${{ matrix.system }}.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    # Si un système échoue, les autres fichiers sont publiés quand même.
+    if: ${{ !cancelled() && github.event_name == 'release' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release upload "$TAG" dist/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

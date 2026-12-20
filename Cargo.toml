@@ -1,0 +1,33 @@
+[package]
+name = "tchiniss-companion"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.96"
+publish = false
+description = "Application de bureau épurée pour modules MeshCore Companion en Bluetooth"
+
+[dependencies]
+eframe = "0.38.1"
+btleplug = "0.13.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures = "0.3"
+uuid = "1"
+aes = "0.9"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSRange"] }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

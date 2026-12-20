@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tchiniss Companion
+Comment=Messagerie pour modules MeshCore
+Exec="Tchiniss Companion"
+Icon=tchiniss-companion
+StartupWMClass=Tchiniss Companion
+Categories=Network;InstantMessaging;
