@@ -146,6 +146,8 @@ pub fn start() -> Link {
         let mut next_tag = 100u32;
         // Contacts ajoutés à la main : personne derrière, donc jamais de réponse.
         let mut added: Vec<Vec<u8>> = vec![];
+        let mut removed: Vec<Key> = vec![];
+        let mut slots: Vec<(String, [u8; 16])> = (0..8).map(|i| CHANNELS.get(i).map_or((String::new(), [0; 16]), |(n, s)| ((*n).to_owned(), *s))).collect();
         let t = now();
         let me = key_of("Balcon");
         let secret = CHANNELS[0].1;
@@ -234,8 +236,9 @@ pub fn start() -> Link {
                     f
                 }
                 4 => {
-                    let _ = frames.send([&[2u8][..], &((NODES.len() + added.len()) as u32).to_le_bytes()].concat());
-                    for node in &NODES {
+                    let kept: Vec<&Node> = NODES.iter().filter(|n| !removed.contains(&key_of(n.name))).collect();
+                    let _ = frames.send([&[2u8][..], &((kept.len() + added.len()) as u32).to_le_bytes()].concat());
+                    for node in kept {
                         let _ = frames.send(contact_frame(3, node));
                     }
                     for body in &added {
@@ -246,16 +249,36 @@ pub fn start() -> Link {
                 30 => NODES.iter().find(|n| key_of(n.name)[..] == frame[1..]).map_or(vec![1, 2], |n| contact_frame(3, n)),
                 31 if frame[1] < 8 => {
                     let mut f = vec![0x12, frame[1]];
-                    let (name, secret) = CHANNELS.get(frame[1] as usize).copied().unwrap_or(("", [0; 16]));
+                    let (name, secret) = &slots[frame[1] as usize];
                     padded(&mut f, name, 32);
-                    f.extend_from_slice(&secret);
+                    f.extend_from_slice(secret);
                     f
                 }
+                32 if frame.len() >= 50 && frame[1] < 8 => {
+                    let name = String::from_utf8_lossy(&frame[2..34]).trim_end_matches('\0').to_owned();
+                    slots[frame[1] as usize] = (name, frame[34..50].try_into().unwrap());
+                    vec![0]
+                }
+                32 => vec![1, 2],
+                15 => {
+                    let key: Key = frame[1..33].try_into().unwrap();
+                    let known = NODES.iter().any(|n| key_of(n.name) == key) && !removed.contains(&key);
+                    let before = added.len();
+                    added.retain(|body| body[..32] != key);
+                    if known {
+                        removed.push(key);
+                    }
+                    if known || added.len() < before {
+                        vec![0]
+                    } else {
+                        vec![1, 2]
+                    }
+                }
                 10 => queue.pop_front().unwrap_or(vec![0x0A]),
-                3 if (frame[2] as usize) < CHANNELS.len() => {
+                3 if slots.get(frame[2] as usize).is_some_and(|s| !s.0.is_empty()) => {
                     let at = u32::from_le_bytes(frame[3..7].try_into().unwrap());
                     let text = format!("{name}: {}", String::from_utf8_lossy(&frame[7..]));
-                    let payload = channel_payload(&CHANNELS[frame[2] as usize].1, at, &text);
+                    let payload = channel_payload(&slots[frame[2] as usize].1, at, &text);
                     let later = later_tx.clone();
                     tokio::spawn(async move {
                         sleep(Duration::from_millis(900)).await;

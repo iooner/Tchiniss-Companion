@@ -3,10 +3,12 @@
 pub mod about;
 mod add;
 mod backup;
+mod channels;
 mod detail;
 mod links;
 mod place;
 mod prefs;
+pub mod quit;
 mod settings;
 mod sheet;
 mod update;
@@ -27,7 +29,26 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
+/// Largeur de la colonne des conversations au départ. La personne peut l'ajuster en tirant sur son bord.
 const SIDE: f32 = 300.0;
+const SIDE_MIN: f32 = 260.0;
+
+thread_local! {
+    static SIDE_NOW: std::cell::Cell<f32> = const { std::cell::Cell::new(SIDE) };
+}
+
+fn side() -> f32 {
+    SIDE_NOW.with(|s| s.get())
+}
+
+fn set_side(width: f32) {
+    SIDE_NOW.with(|s| s.set(width));
+}
+
+/// Plus étroite, la colonne coupe les noms ; plus large que 480 points ou que la place laissée à la conversation, elle n'apporte plus rien.
+fn side_limits(window: f32) -> (f32, f32) {
+    (SIDE_MIN, (window - 420.0).clamp(SIDE_MIN, 480.0))
+}
 
 fn built_at(exe: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(exe).ok()?.modified().ok()
@@ -166,6 +187,16 @@ pub struct App {
     adding: Option<add::Adding>,
     /// Contact confié au module, dont on attend qu'il l'accepte.
     added: Option<Key>,
+    joining: Option<channels::Joining>,
+    /// Canal, contact ou module dont le QR code est montré.
+    sharing: Option<channels::Shared>,
+    deleting: Option<channels::Deleting>,
+    /// La question « Quitter l'application ? » est posée.
+    quitting: bool,
+    /// La personne a confirmé : la prochaine fermeture n'est plus retenue.
+    may_quit: bool,
+    /// Pas de question en démonstration, en capture ou pendant un contrôle.
+    ask_quit: bool,
     backup: Option<backup::Step>,
     news: update::News,
     /// Place où s'installent les mises à jour, si c'est possible.
@@ -193,7 +224,7 @@ impl App {
     pub fn new(ctx: &egui::Context, options: Options) -> Self {
         theme::install(ctx);
         #[cfg(all(target_os = "macos", not(test)))]
-        crate::mac_about::install();
+        crate::mac_about::install(ctx);
         // Une image de contrôle ne doit ni montrer les conversations, ni toucher au Bluetooth.
         let private = options.private();
         let mut store = if private { Store::default() } else { Store::load() };
@@ -209,6 +240,7 @@ impl App {
             repaint.request_repaint();
         }));
         store.settle();
+        set_side(store.side.filter(|w| w.is_finite()).unwrap_or(SIDE));
         let first_time = store.last.is_none() && store.modules.is_empty();
         let whats_new = !private && whatsnew::due(store.seen.as_deref(), first_time);
         let noted = whats_new || store.seen.as_deref() == Some(crate::VERSION);
@@ -268,6 +300,12 @@ impl App {
             offered: false,
             adding: None,
             added: None,
+            joining: None,
+            sharing: None,
+            deleting: None,
+            quitting: false,
+            may_quit: false,
+            ask_quit: !private && options.check_install.is_none(),
             backup: None,
             news: update::News { watch, fresh, ..Default::default() },
             installer,
@@ -407,6 +445,7 @@ impl App {
                 self.fail_pending();
                 self.live = None;
                 (self.detail, self.adding, self.added) = (None, None, None);
+                (self.joining, self.sharing, self.deleting) = (None, None, None);
                 self.sheet.clear();
                 self.offer_place = false;
                 self.phase = Phase::Idle;
@@ -415,6 +454,9 @@ impl App {
             }
             Event::Notice(text) => {
                 self.refill_stopped(&text);
+                if let Some(deleting) = &mut self.deleting {
+                    deleting.waiting = false;
+                }
                 self.say(text);
             }
             Event::Sent { msg, tag, timeout_ms, flood } => {
@@ -478,7 +520,51 @@ impl App {
                     self.refill_next(&contact.key);
                 }
             }
+            Event::Me(me) => {
+                self.on_module_event(Event::Me(me));
+                self.remember_channels();
+            }
+            Event::Channel { index, name, secret } => {
+                self.on_module_event(Event::Channel { index, name: name.clone(), secret });
+                self.remember_channels();
+                self.channel_added(index, &name);
+                self.refill_channel(index);
+            }
+            Event::ChannelRemoved(index) => {
+                let gone = self.live.as_mut().and_then(|live| {
+                    let at = live.channels.iter().position(|c| c.0 == index)?;
+                    let (_, name) = live.channels.remove(at);
+                    let secret = live.secrets.remove(&name).unwrap_or_default();
+                    Some(channels::Gone::Channel { index, name, secret })
+                });
+                if let Some(gone) = gone {
+                    self.deleted(gone);
+                }
+            }
+            Event::ChannelRefused(index) => self.channel_refused(index),
+            Event::ContactRemoved(key) => {
+                let name = self.live.as_ref().and_then(|l| l.node(&key)).map(|n| n.contact.name.clone()).unwrap_or_default();
+                self.on_module_event(Event::ContactRemoved(key));
+                self.deleted(channels::Gone::Contact { key, name });
+            }
             other => self.on_module_event(other),
+        }
+    }
+
+    /// Les canaux du module sont retenus avec leur clé, pour être sauvegardés et remis au besoin.
+    fn remember_channels(&mut self) {
+        let Some(live) = &self.live else { return };
+        let seen: Vec<(String, String)> = live.channels.iter().filter_map(|(_, name)| Some((hex(live.secrets.get(name)?), name.clone()))).collect();
+        let Some(history) = self.history() else { return };
+        let mut changed = false;
+        for (secret, name) in seen {
+            if history.channels.get(&secret) != Some(&name) {
+                history.channels.insert(secret, name);
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
         }
     }
 
@@ -591,7 +677,7 @@ impl App {
         self.trace = trace;
         let Some(history) = self.history() else { return };
         if added {
-            if !open {
+            if !open && !history.muted.contains(&conv) {
                 *history.unread.entry(conv).or_default() += 1;
             }
             self.touch();
@@ -829,9 +915,9 @@ impl App {
                 .into(),
                 medium(12.5),
                 p.warn,
-                SIDE - 40.0,
+                side() - 40.0,
             );
-            let (rect, response) = ui.allocate_exact_size(vec2(SIDE, text.size().y + 6.0), Sense::hover());
+            let (rect, response) = ui.allocate_exact_size(vec2(side(), text.size().y + 6.0), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.text()));
             ui.painter().galley(rect.min + vec2(20.0, 0.0), text.clone(), p.warn);
         }
@@ -862,10 +948,13 @@ impl App {
                 }
             }
         };
-        let name = ui.painter().layout(live.title().to_owned(), bold(17.0), p.ink, SIDE - 76.0);
-        let line = ui.painter().layout(line, regular(12.5), color, SIDE - 76.0);
+        // Raccourci vers « Mon QR code », dès que le module s'est présenté.
+        let mine = live.me.as_ref().map(|m| (live.title().to_owned(), m.key));
+        let room = if mine.is_some() { 108.0 } else { 76.0 };
+        let name = ui.painter().layout(live.title().to_owned(), bold(17.0), p.ink, side() - room);
+        let line = ui.painter().layout(line, regular(12.5), color, side() - room);
         let height = name.size().y + line.size().y + 30.0;
-        let (rect, response) = ui.allocate_exact_size(vec2(SIDE, height), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(side(), height), Sense::click());
         let selected = self.pane == Pane::Module;
         if selected || response.hovered() {
             ui.painter().rect_filled(rect.shrink2(vec2(8.0, 5.0)), 10.0, if selected { p.tint } else { p.hover });
@@ -876,9 +965,24 @@ impl App {
         ui.painter().galley(pos2(rect.left() + 42.0, rect.top() + 13.0), name, p.ink);
         ui.painter().galley(pos2(rect.left() + 42.0, below), line, color);
         theme::chevron(ui.painter(), rect.right_center() - vec2(26.0, 0.0), p.muted);
+        let mut qr = false;
+        if let Some((name, key)) = mine {
+            let label = t!("Mon QR code", "My QR code", "Mijn QR-code");
+            let spot = Rect::from_center_size(rect.right_center() - vec2(60.0, 0.0), vec2(34.0, 34.0));
+            let icon = ui.interact(spot, ui.scope_id().with("my-qr"), Sense::click());
+            if icon.hovered() {
+                ui.painter().rect_filled(spot, 8.0, if selected { p.hover } else { p.tint });
+            }
+            theme::qr_glyph(ui.painter(), spot.center(), if icon.hovered() { p.accent } else { p.muted });
+            if finish(ui, &p, icon, spot, label, true).on_hover_text(label).clicked() {
+                self.sharing = Some(channels::Shared::Contact { name, key, kind: NodeKind::Chat, mine: true });
+                qr = true;
+            }
+        }
         if finish(ui, &p, response, rect.shrink2(vec2(8.0, 5.0)), t!("Mon module", "My module", "Mijn module"), true)
             .on_hover_text(t!("Voir mon module", "View my module", "Mijn module bekijken"))
             .clicked()
+            && !qr
         {
             self.pane = Pane::Module;
         }
@@ -886,7 +990,7 @@ impl App {
 
     fn tabs(&mut self, ui: &mut Ui) {
         let p = self.p;
-        let (bar, _) = ui.allocate_exact_size(vec2(SIDE, 36.0), Sense::hover());
+        let (bar, _) = ui.allocate_exact_size(vec2(side(), 36.0), Sense::hover());
         let bar = bar.shrink2(vec2(16.0, 0.0));
         ui.painter().rect_filled(bar, 10.0, p.soft);
         let half = bar.width() / 2.0;
@@ -910,20 +1014,12 @@ impl App {
             self.hint(ui, t!("Les conversations arrivent.", "Conversations are on their way.", "De gesprekken komen eraan."));
             return;
         };
-        let mut convs: Vec<Conv> = live.channels.iter().map(|c| channel_conv(&c.1)).collect();
-        for m in &history.messages {
-            if !convs.contains(&m.conv) {
-                convs.push(m.conv.clone());
-            }
-        }
-        if let Pane::Chat(conv) = &self.pane {
-            if !convs.contains(conv) {
-                convs.push(conv.clone());
-            }
-        }
-        convs.sort_by_key(|c| std::cmp::Reverse(history.last(c).map_or(-1, |m| m.id as i64)));
+        let convs = self.conv_order(live, history);
 
-        let mut open = None;
+        let (mut open, mut act, mut join) = (None, None, false);
+        if add_row(ui, &p, t!("Ajouter un canal", "Add a channel", "Een kanaal toevoegen")) {
+            join = true;
+        }
         ScrollArea::vertical().id_salt("convs").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if convs.is_empty() {
@@ -943,14 +1039,44 @@ impl App {
                 };
                 let when = last.map(|m| short_time(m.seen.min(shown_at(m)))).unwrap_or_default();
                 let selected = self.pane == Pane::Chat(conv.clone());
-                if row(ui, &p, Row { glyph, name: &name, line: &preview, when: &when, badge: unread, selected, faded: false }) {
+                let (pinned, muted) = (history.pinned.contains(conv), history.muted.contains(conv));
+                let response = row(ui, &p, Row { glyph, name: &name, line: &preview, when: &when, badge: if muted { 0 } else { unread }, selected, faded: false, pinned, muted });
+                if response.clicked() {
                     open = Some(conv.clone());
                 }
+                response.context_menu(|ui| {
+                    if let Some(chosen) = self.conv_menu(ui, conv) {
+                        act = Some((conv.clone(), chosen));
+                    }
+                });
             }
         });
         if let Some(conv) = open {
             self.open_chat(conv);
         }
+        if let Some((conv, chosen)) = act {
+            self.conv_act(&conv, chosen);
+        }
+        if join {
+            self.joining = Some(channels::Joining::new(channels::Way::Join, String::new()));
+        }
+    }
+
+    /// Les favoris d'abord, puis les plus récentes.
+    fn conv_order(&self, live: &Live, history: &History) -> Vec<Conv> {
+        let mut convs: Vec<Conv> = live.channels.iter().map(|c| channel_conv(&c.1)).collect();
+        for m in &history.messages {
+            if !convs.contains(&m.conv) {
+                convs.push(m.conv.clone());
+            }
+        }
+        if let Pane::Chat(conv) = &self.pane {
+            if !convs.contains(conv) {
+                convs.push(conv.clone());
+            }
+        }
+        convs.sort_by_key(|c| (!history.pinned.contains(c), std::cmp::Reverse(history.last(c).map_or(-1, |m| m.id as i64))));
+        convs
     }
 
     fn hint(&self, ui: &mut Ui, text: &str) {
@@ -968,7 +1094,7 @@ impl App {
             let field = TextEdit::singleline(&mut self.search)
                 .hint_text(RichText::new(t!("Chercher un nom", "Search for a name", "Zoek een naam")).color(p.muted))
                 .margin(vec2(12.0, 8.0))
-                .desired_width(SIDE - 32.0);
+                .desired_width(side() - 32.0);
             ui.add(field);
         });
         let Some(live) = &self.live else { return };
@@ -1052,7 +1178,7 @@ impl App {
                 if title != group {
                     group = title;
                     ui.add_space(10.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(SIDE, 22.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(side(), 22.0), Sense::hover());
                     ui.painter().text(rect.left_center() + vec2(20.0, 0.0), Align2::LEFT_CENTER, title, medium(12.0), p.muted);
                 }
                 let c = &node.contact;
@@ -1060,7 +1186,7 @@ impl App {
                 let when = heard.map(ago_short).unwrap_or_default();
                 let selected = self.pane == Pane::Node(c.key);
                 let name = if c.name.is_empty() { t!("Sans nom", "No name", "Geen naam") } else { &c.name };
-                if row(ui, &p, Row { glyph: Glyph::Node(c.kind), name, line: &line, when: &when, badge: 0, selected, faded: !node.saved }) {
+                if row(ui, &p, Row { glyph: Glyph::Node(c.kind), name, line: &line, when: &when, badge: 0, selected, faded: !node.saved, pinned: false, muted: false }).clicked() {
                     open = Some(c.key);
                 }
             }
@@ -1154,7 +1280,7 @@ impl App {
         let mut profile = None;
         if let Some(key) = contact {
             let name = ui.painter().layout_no_wrap(title.clone(), bold(17.0), p.ink);
-            let spot = Rect::from_min_size(head.left_top() + vec2(20.0, 8.0), vec2((name.size().x + 34.0).clamp(150.0, head.width() - 40.0), 50.0));
+            let spot = Rect::from_min_size(head.left_top() + vec2(20.0, 8.0), vec2((name.size().x + 34.0).clamp(150.0, head.width() - 100.0), 50.0));
             let response = ui.interact(spot, ui.scope_id().with("profile"), Sense::click());
             if response.hovered() {
                 ui.painter().rect_filled(spot, 10.0, p.hover);
@@ -1162,12 +1288,39 @@ impl App {
             theme::chevron(ui.painter(), head.left_top() + vec2(28.0 + name.size().x + 12.0, 24.0), p.muted);
             profile = finish(ui, &p, response, spot, &title, true).on_hover_text(t!("Voir sa fiche", "View their page", "Pagina bekijken")).clicked().then_some(key);
         }
-        ui.painter().text(head.left_top() + vec2(28.0, 14.0), Align2::LEFT_TOP, &title, bold(17.0), p.ink);
+        let written = ui.painter().text(head.left_top() + vec2(28.0, 14.0), Align2::LEFT_TOP, &title, bold(17.0), p.ink);
+        let (pinned, muted) = self.history_ref().map_or((false, false), |h| (h.pinned.contains(conv), h.muted.contains(conv)));
+        let mut after = written.right() + if contact.is_some() { 30.0 } else { 12.0 };
+        if pinned {
+            theme::star(ui.painter(), pos2(after, written.center().y), 6.5, p.accent);
+            after += 18.0;
+        }
+        if muted {
+            theme::muted(ui.painter(), pos2(after, written.center().y), p.muted);
+        }
         ui.painter().text(head.left_top() + vec2(28.0, 38.0), Align2::LEFT_TOP, subtitle, regular(12.5), p.muted);
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.line));
 
+        let more = Rect::from_center_size(pos2(head.right() - 36.0, head.center().y), vec2(36.0, 36.0));
+        let response = ui.interact(more, ui.scope_id().with("more"), Sense::click());
+        if response.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
+            ui.painter().rect_filled(more, 10.0, p.hover);
+        }
+        for dx in [-6.0, 0.0, 6.0] {
+            ui.painter().circle_filled(more.center() + vec2(dx, 0.0), 2.0, p.muted);
+        }
+        let response = finish(ui, &p, response, more, t!("Plus d'options", "More options", "Meer opties"), true).on_hover_text(t!("Plus d'options", "More options", "Meer opties"));
+        let mut act = None;
+        egui::Popup::menu(&response).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+            ui.set_min_width(200.0);
+            act = self.conv_menu(ui, conv);
+        });
+
         if let Some(key) = profile {
             self.see(sheet::Who::Key(key));
+        }
+        if let Some(act) = act {
+            self.conv_act(conv, act);
         }
 
         // Saisie, dont la hauteur suit le texte
@@ -1334,9 +1487,15 @@ impl App {
                     self.test_links(vec![*key]);
                 }
             }
+            if button(ui, &p, t!("QR code", "QR code", "QR-code"), Look::Quiet, true).clicked() {
+                self.sharing = Some(channels::Shared::Contact { name: c.name.clone(), key: *key, kind: c.kind, mine: false });
+            }
             if button(ui, &p, t!("Copier la clé publique", "Copy public key", "Publieke sleutel kopiëren"), Look::Quiet, true).clicked() {
                 ui.ctx().copy_text(hex(key));
                 copied = true;
+            }
+            if saved && button(ui, &p, t!("Supprimer le contact…", "Delete the contact…", "Contact verwijderen…"), Look::Link, online).clicked() {
+                self.ask_delete(&direct_conv(key));
             }
         });
         if copied {
@@ -1410,6 +1569,9 @@ impl App {
                 }
                 if button(ui, &p, t!("Renommer", "Rename", "Naam wijzigen"), Look::Link, online).clicked() {
                     self.name_edit = Some(title.clone());
+                }
+                if button(ui, &p, t!("Mon QR code", "My QR code", "Mijn QR-code"), Look::Link, true).clicked() {
+                    self.sharing = Some(channels::Shared::Contact { name: title.clone(), key: me.key, kind: NodeKind::Chat, mine: true });
                 }
             });
         }
@@ -1681,8 +1843,11 @@ impl App {
             }
             "backup-contacts" if self.phase == Phase::Ready => {
                 let list = ["Marie", "Jean", "Simon"].map(|name| Contact::by_hand(&crate::sim::key_of(name), NodeKind::Chat, name, None, now()));
-                self.backup =
-                    Some(backup::Step::End { title: t!("Sauvegarde restaurée", "Backup restored", "Back-up teruggezet"), text: backup::restored(Default::default()), missing: list.to_vec() });
+                self.backup = Some(backup::Step::End {
+                    title: t!("Sauvegarde restaurée", "Backup restored", "Back-up teruggezet"),
+                    text: backup::restored(Default::default()),
+                    missing: list.into_iter().map(backup::Put::Contact).collect(),
+                });
             }
             "backup-done" => {
                 let file = std::env::temp_dir().join(format!("companion-view-{}.json", std::process::id()));
@@ -1793,6 +1958,66 @@ impl App {
                 self.pane = Pane::Module;
                 self.place.spot = Some((50.6445, 5.5775));
             }
+            "channel-add" | "channel-link" | "channel-create" | "channel-hashtag" => {
+                use channels::{Joining, Way};
+                self.open_chat(channel_conv("Public"));
+                // Clé inventée pour l'exemple.
+                let link = "meshcore://channel/add?name=Famille&secret=00112233445566778899aabbccddeeff".to_owned();
+                let mut joining = match view.as_str() {
+                    "channel-link" => Joining::new(Way::Join, link),
+                    "channel-create" => Joining::new(Way::Create, String::new()),
+                    "channel-hashtag" => Joining::new(Way::Hashtag, String::new()),
+                    _ => Joining::new(Way::Join, String::new()),
+                };
+                match view.as_str() {
+                    "channel-create" => joining.name = t!("Famille", "Family", "Familie").into(),
+                    "channel-hashtag" => joining.name = "balade-liege".into(),
+                    _ => {}
+                }
+                self.joining = Some(joining);
+            }
+            "channel-share" | "channel-delete" => {
+                let Some((index, name)) = self.live.as_ref().and_then(|l| l.channels.iter().find(|c| c.1 != "Public").cloned()) else { return };
+                let secret = self.channel_secret(&name).unwrap_or_default();
+                self.open_chat(channel_conv(&name));
+                if view == "channel-share" {
+                    self.sharing = Some(channels::Shared::Channel { name, secret });
+                } else {
+                    self.deleting = Some(channels::Deleting { what: channels::Gone::Channel { index, name, secret }, waiting: false });
+                }
+            }
+            "my-qr" => {
+                self.pane = Pane::Module;
+                let me = self.live.as_ref().and_then(|l| Some((l.title().to_owned(), l.me.as_ref()?.key)));
+                if let Some((name, key)) = me {
+                    self.sharing = Some(channels::Shared::Contact { name, key, kind: NodeKind::Chat, mine: true });
+                }
+            }
+            "contact-delete" => {
+                self.tab = Tab::Nodes;
+                let key = crate::sim::key_of("Pierre");
+                self.pane = Pane::Node(key);
+                self.ask_delete(&direct_conv(&key));
+            }
+            "pins" | "wide" => {
+                let pierre = direct_conv(&crate::sim::key_of("Pierre"));
+                let others: Vec<Conv> = self.live.as_ref().map(|l| l.channels.iter().filter(|c| c.1 != "Public").map(|c| channel_conv(&c.1)).collect()).unwrap_or_default();
+                if let Some(history) = self.history() {
+                    history.pinned.insert(pierre.clone());
+                    history.muted.extend(others.into_iter().take(1));
+                }
+                if view == "wide" {
+                    self.store.side = Some(420.0);
+                }
+                self.open_chat(pierre);
+            }
+            "quit" | "quit-update" => {
+                self.open_chat(channel_conv("Public"));
+                if view == "quit-update" {
+                    self.news.hear(State::Ready("9.0.0".into()));
+                }
+                self.quitting = true;
+            }
             _ => {}
         }
         self.options.view = None;
@@ -1880,7 +2105,7 @@ impl App {
                 self.touch();
             }
         }
-        let unread = self.history_ref().map_or(0, |h| h.unread.values().sum());
+        let unread = self.history_ref().map_or(0, History::unread_total);
         if unread != self.title_unread {
             self.title_unread = unread;
             let title = if unread > 0 { format!("({unread}) {}", crate::APP_NAME) } else { crate::APP_NAME.to_owned() };
@@ -1911,6 +2136,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        self.hold_close(ctx);
         self.count_unread(ctx);
         if let Some((exe, launched)) = self.program.as_ref().filter(|_| !self.outdated) {
             self.outdated = built_at(exe).is_some_and(|t| t != *launched);
@@ -1949,7 +2175,8 @@ impl App {
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
         let full = self.update_band(ui, ui.max_rect());
         if self.live.as_ref().is_some_and(|l| l.me.is_some()) {
-            let (side, mut main) = full.split_left_right_at_x(full.left() + SIDE);
+            self.side_handle(ui, full);
+            let (side, mut main) = full.split_left_right_at_x(full.left() + side());
             ui.painter().rect_filled(side, 0.0, p.side);
             let (side, foot) = side.split_top_bottom_at_y(side.bottom() - prefs::HEIGHT);
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.line));
@@ -1979,13 +2206,47 @@ impl App {
             self.sheet_window(&ui.ctx().clone());
         }
         self.add_window(&ui.ctx().clone());
+        self.join_window(&ui.ctx().clone());
+        self.share_window(&ui.ctx().clone());
+        self.delete_window(&ui.ctx().clone());
         self.backup_window(&ui.ctx().clone());
         self.settings_window(&ui.ctx().clone());
         self.whats_new_window(&ui.ctx().clone());
+        self.quit_window(&ui.ctx().clone());
         if std::mem::take(&mut self.new_shade) {
             ui.ctx().set_theme(self.store.shade.preference());
         }
         self.take_shot(&ui.ctx().clone());
+    }
+}
+
+impl App {
+    /// Le bord de la colonne se tire à la souris. Un double-clic la remet à sa largeur de départ.
+    fn side_handle(&mut self, ui: &mut Ui, full: Rect) {
+        let (least, most) = side_limits(full.width());
+        // Une fenêtre rétrécie resserre aussi la colonne, sans oublier la largeur choisie.
+        let wanted = self.store.side.filter(|w| w.is_finite()).unwrap_or(SIDE);
+        set_side(wanted.clamp(least, most));
+        let edge = Rect::from_x_y_ranges(full.left() + side() - 4.0..=full.left() + side() + 4.0, full.y_range());
+        let response = ui.interact(edge, ui.scope_id().with("side-edge"), Sense::click_and_drag());
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ui.painter().vline(full.left() + side(), full.y_range(), Stroke::new(2.0, self.p.accent.gamma_multiply(0.5)));
+        }
+        if response.dragged() {
+            if let Some(x) = response.interact_pointer_pos().map(|p| p.x) {
+                set_side((x - full.left()).clamp(least, most));
+                self.store.side = Some(side().round());
+            }
+        }
+        if response.drag_stopped() {
+            self.touch();
+        }
+        if response.double_clicked() {
+            self.store.side = None;
+            set_side(SIDE.clamp(least, most));
+            self.touch();
+        }
     }
 }
 
@@ -1999,20 +2260,23 @@ struct Row<'a> {
     badge: u32,
     selected: bool,
     faded: bool,
+    pinned: bool,
+    muted: bool,
 }
 
-fn row(ui: &mut Ui, p: &Palette, r: Row) -> bool {
+fn row(ui: &mut Ui, p: &Palette, r: Row) -> egui::Response {
     let left = 66.0;
     let when = ui.painter().layout_no_wrap(r.when.to_owned(), regular(12.0), if r.badge > 0 { p.accent } else { p.muted });
     let name_font = if r.badge > 0 { bold(14.0) } else { medium(14.0) };
-    let name = ui.painter().layout(r.name.to_owned(), name_font, if r.faded { p.muted } else { p.ink }, SIDE - left - 28.0 - when.size().x);
-    let line_width = SIDE - left - if r.badge > 0 { 54.0 } else { 20.0 };
+    let marks = (r.pinned as u8 + r.muted as u8) as f32 * 18.0;
+    let name = ui.painter().layout(r.name.to_owned(), name_font, if r.faded { p.muted } else { p.ink }, side() - left - 28.0 - when.size().x - marks);
+    let line_width = side() - left - if r.badge > 0 { 54.0 } else { 20.0 };
     let line = whole_sentences(ui, r.line, line_width);
     let line = ui.painter().layout(line, regular(13.0), p.muted, line_width);
     let height = (name.size().y + line.size().y + 22.0).max(58.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(SIDE, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(side(), height), Sense::click());
     if !ui.is_rect_visible(rect) {
-        return false;
+        return response;
     }
     let plate = rect.shrink2(vec2(8.0, 1.0));
     if r.selected || response.hovered() {
@@ -2023,7 +2287,17 @@ fn row(ui: &mut Ui, p: &Palette, r: Row) -> bool {
     let name_height = name.size().y;
     ui.painter().galley(pos2(rect.left() + left, top), name, p.ink);
     ui.painter().galley(pos2(rect.left() + left, top + name_height + 2.0), line, p.muted);
-    ui.painter().galley(pos2(rect.right() - 20.0 - when.size().x, top + 1.0), when, p.muted);
+    let mut x = rect.right() - 20.0 - when.size().x;
+    let middle = top + 1.0 + when.size().y / 2.0;
+    ui.painter().galley(pos2(x, top + 1.0), when, p.muted);
+    if r.muted {
+        x -= 16.0;
+        theme::muted(ui.painter(), pos2(x, middle), p.muted);
+    }
+    if r.pinned {
+        x -= 16.0;
+        theme::star(ui.painter(), pos2(x + 3.0, middle), 5.5, p.accent);
+    }
     if r.badge > 0 {
         let count = ui.painter().layout_no_wrap(r.badge.to_string(), medium(11.5), p.on_accent);
         let size = vec2((count.size().x + 12.0).max(20.0), 20.0);
@@ -2031,12 +2305,12 @@ fn row(ui: &mut Ui, p: &Palette, r: Row) -> bool {
         ui.painter().rect_filled(spot, 10.0, p.accent);
         ui.painter().galley(spot.center() - count.size() / 2.0, count, p.on_accent);
     }
-    finish(ui, p, response, plate, r.name, true).clicked()
+    finish(ui, p, response, plate, r.name, true)
 }
 
 /// Action en tête de liste, avec son « + ».
 fn add_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(SIDE, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(side(), 34.0), Sense::click());
     let plate = rect.shrink2(vec2(12.0, 1.0));
     if response.hovered() {
         ui.painter().rect_filled(plate, 9.0, p.hover);
@@ -2659,9 +2933,11 @@ mod tests {
         let (one, two, known) = ([0xC1; 32], [0xC2; 32], crate::sim::key_of("Pierre"));
         let mut data = Store::default();
         data.history(&[7; 32]).contacts = [(hex(&one), saved("Jean")), (hex(&two), saved("Marie")), (hex(&known), saved("Pierre"))].into();
+        // Un canal nouveau, et un que le module a déjà sous un autre nom.
+        data.history(&[7; 32]).channels = [(hex(&[0x5a; 16]), "Famille".to_owned()), (hex(&[0x11; 16]), "Ancien public".to_owned())].into();
         let step = app.restore(crate::backup::Backup { at: 1, data });
         let backup::Step::End { missing, .. } = &step else { panic!("pas de bilan") };
-        assert_eq!(missing.len(), 2);
+        assert_eq!(missing.len(), 3);
         app.backup = Some(step);
         for _ in 0..30 {
             wait(&mut app);
@@ -2679,7 +2955,87 @@ mod tests {
         }
         let live = app.live.as_ref().unwrap();
         assert!([one, two].iter().all(|key| live.node(key).is_some_and(|n| n.saved && n.contact.favourite)));
+        assert_eq!(live.channels.iter().filter(|c| c.1 == "Famille" || c.1 == "Ancien public").count(), 1);
+        assert_eq!(live.secrets.get("Famille"), Some(&[0x5a; 16]));
         assert_eq!(app.demo_history.contacts.len(), 11);
+    }
+
+    /// Clic droit sur une conversation : le menu la met en favori, et elle passe en tête de liste.
+    #[test]
+    fn a_right_click_pins_a_conversation() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.phase != Phase::Ready {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        frame(&mut app, &ctx, vec![]);
+        let at = pos2(150.0, 475.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+            frame(&mut app, &ctx, events);
+        }
+        assert!(app.demo_history.pinned.is_empty(), "épinglée sans rien choisir");
+        click(&mut app, &ctx, at + vec2(40.0, 16.0));
+        assert_eq!(app.demo_history.pinned.len(), 1, "le menu n'a rien fait");
+        let pinned = app.demo_history.pinned.first().cloned().unwrap();
+        // Elle passe devant les autres, même plus récentes.
+        let other = if pinned == channel_conv("Public") { direct_conv(&crate::sim::key_of("Pierre")) } else { channel_conv("Public") };
+        app.receive(other, Some("Jo".into()), "plus récent".into(), now(), Some(0), None);
+        let order = app.conv_order(app.live.as_ref().unwrap(), &app.demo_history);
+        assert_eq!(order.first(), Some(&pinned));
+    }
+
+    /// La petite icône de la carte du module ouvre son QR code, sans changer de page.
+    #[test]
+    fn the_module_card_icon_shows_my_qr_code() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.live.as_ref().is_none_or(|l| l.me.is_none()) {
+            assert!(Instant::now() < limit, "le module simulé n'a pas répondu");
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        frame(&mut app, &ctx, vec![]);
+        let before = app.pane.clone();
+        click(&mut app, &ctx, pos2(side() - 60.0, 32.0));
+        let me = app.live.as_ref().and_then(|l| l.me.as_ref()).map(|m| m.key);
+        assert!(matches!(&app.sharing, Some(channels::Shared::Contact { key, mine: true, .. }) if Some(*key) == me), "le QR code ne s'ouvre pas");
+        assert!(app.pane == before, "la page a changé");
+    }
+
+    #[test]
+    fn the_side_column_stays_within_its_limits() {
+        assert_eq!(side_limits(720.0), (260.0, 300.0));
+        assert_eq!(side_limits(1600.0), (260.0, 480.0));
+        assert_eq!(side_limits(500.0), (260.0, 260.0));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { demo: true, ..Default::default() });
+        app.store.side = Some(900.0);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while app.live.as_ref().is_none_or(|l| l.me.is_none()) {
+            assert!(Instant::now() < limit, "trop long");
+            frame(&mut app, &ctx, vec![]);
+        }
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(side(), 480.0, "une largeur enregistrée trop grande n'est pas ramenée");
+        // Tirer le bord vers la gauche, au-delà de la limite.
+        let edge = pos2(480.0, 400.0);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for events in [
+            vec![egui::Event::PointerMoved(edge)],
+            vec![press(edge, true)],
+            vec![egui::Event::PointerMoved(pos2(400.0, 400.0))],
+            vec![egui::Event::PointerMoved(pos2(100.0, 400.0))],
+            vec![press(pos2(100.0, 400.0), false)],
+        ] {
+            frame(&mut app, &ctx, events);
+        }
+        assert_eq!(side(), 260.0);
+        assert_eq!(app.store.side, Some(260.0));
     }
 
     /// La sauvegarde relue n'est ajoutée qu'après accord, et la fenêtre se referme ensuite.
@@ -2778,7 +3134,7 @@ mod tests {
         frame(&mut app, &ctx, vec![]);
         // On descend le long des noms jusqu'à en toucher un.
         for y in (80..420).step_by(4) {
-            click(&mut app, &ctx, pos2(SIDE + 38.0, y as f32));
+            click(&mut app, &ctx, pos2(side() + 38.0, y as f32));
             if !app.sheet.is_empty() {
                 break;
             }
@@ -2877,7 +3233,7 @@ mod tests {
         app.open_chat(public);
         frame(&mut app, &ctx, vec![]);
         for y in (80..560).step_by(12) {
-            let pos = pos2(SIDE + 60.0, y as f32);
+            let pos = pos2(side() + 60.0, y as f32);
             let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
             for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
                 frame(&mut app, &ctx, events);

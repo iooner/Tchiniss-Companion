@@ -22,16 +22,32 @@ pub enum Step {
     End {
         title: &'static str,
         text: String,
-        /// Contacts de la sauvegarde que le module connecté n'a pas.
-        missing: Vec<Contact>,
+        /// Contacts et canaux de la sauvegarde que le module connecté n'a pas.
+        missing: Vec<Put>,
     },
-    /// Les contacts retournent dans le module, l'un après l'autre.
+    /// Les contacts et les canaux retournent dans le module, l'un après l'autre.
     Refill(Refill),
+}
+
+/// Ce qui retourne dans le module.
+#[derive(Clone)]
+pub enum Put {
+    Contact(Contact),
+    Channel { index: u8, name: String, secret: [u8; 16] },
+}
+
+impl Put {
+    fn command(&self) -> Command {
+        match self.clone() {
+            Put::Contact(contact) => Command::SaveContact(contact),
+            Put::Channel { index, name, secret } => Command::SetChannel { index, name, secret },
+        }
+    }
 }
 
 pub struct Refill {
     /// Le dernier est celui que le module est en train d'enregistrer.
-    left: Vec<Contact>,
+    left: Vec<Put>,
     total: usize,
 }
 
@@ -121,7 +137,7 @@ impl App {
             (Next::Restore, Step::Confirm(backup)) => Some(self.restore(*backup)),
             (Next::Refill, Step::End { missing, .. }) => {
                 if let Some(first) = missing.last() {
-                    self.send(Command::SaveContact(first.clone()));
+                    self.send(first.command());
                 }
                 Some(Step::Refill(Refill { total: missing.len(), left: missing }))
             }
@@ -134,16 +150,25 @@ impl App {
 
     /// Le module a pris un contact : au suivant.
     pub(super) fn refill_next(&mut self, key: &Key) {
+        self.refill_done(|put| matches!(put, Put::Contact(c) if c.key == *key));
+    }
+
+    /// Le module a pris un canal : au suivant.
+    pub(super) fn refill_channel(&mut self, index: u8) {
+        self.refill_done(|put| matches!(put, Put::Channel { index: i, .. } if *i == index));
+    }
+
+    fn refill_done(&mut self, done: impl Fn(&Put) -> bool) {
         let Some(Step::Refill(refill)) = &mut self.backup else { return };
-        if refill.left.last().is_none_or(|c| c.key != *key) {
+        if refill.left.last().is_none_or(|put| !done(put)) {
             return;
         }
         refill.left.pop();
-        match refill.left.last().cloned() {
-            Some(next) => self.send(Command::SaveContact(next)),
+        match refill.left.last().map(Put::command) {
+            Some(next) => self.send(next),
             None => {
-                let text = tf!("Contacts remis dans votre module : {}.", "Contacts put back on your module: {}.", "Contacten teruggezet in je module: {}.", refill.total);
-                self.backup = Some(end(t!("Contacts restaurés", "Contacts restored", "Contacten teruggezet"), text));
+                let text = tf!("Remis dans votre module : {}.", "Put back on your module: {}.", "Teruggezet in je module: {}.", refill.total);
+                self.backup = Some(end(t!("Module restauré", "Module restored", "Module teruggezet"), text));
             }
         }
     }
@@ -155,15 +180,32 @@ impl App {
         }
     }
 
-    /// Ceux de la sauvegarde que le module connecté n'a pas dans ses contacts.
-    fn missing_contacts(&self, data: &Store) -> Vec<Contact> {
+    /// Ceux de la sauvegarde que le module connecté n'a pas : contacts, puis canaux dans les places libres.
+    /// Le dernier de la liste part en premier.
+    fn missing(&self, data: &Store) -> Vec<Put> {
         let Some(live) = self.live.as_ref().filter(|_| self.phase == Phase::Ready) else { return vec![] };
         let me = live.me.as_ref().map(|me| me.key);
         let list = data.contacts().into_iter().filter_map(|(id, saved)| Some(saved.contact(&crate::card::key_from(id)?)));
         let mut list: Vec<Contact> = list.filter(|c| Some(c.key) != me && !live.node(&c.key).is_some_and(|n| n.saved)).collect();
         // Les favoris et les personnes d'abord, au cas où la mémoire du module ne suffirait pas.
         list.sort_by_key(|c| (c.favourite, c.kind == NodeKind::Chat));
-        list
+        let mut puts: Vec<Put> = list.into_iter().map(Put::Contact).collect();
+        let mut names: Vec<&str> = live.channels.iter().map(|c| c.1.as_str()).collect();
+        let mut channels = vec![];
+        let mut slots = self.free_slots().into_iter();
+        for (secret, name) in data.channels() {
+            let Some(secret) = crate::card::read_channel(secret).ok().map(|c| c.secret) else { continue };
+            if live.secrets.values().any(|s| *s == secret) || names.contains(&name) || name.is_empty() {
+                continue;
+            }
+            let Some(index) = slots.next() else { break };
+            names.push(name);
+            channels.push(Put::Channel { index, name: crate::card::shortened(name, 31).to_owned(), secret });
+        }
+        // Les canaux d'abord : ils ne prennent qu'une place chacun.
+        channels.reverse();
+        puts.extend(channels);
+        puts
     }
 
     /// Ouvre la fenêtre de choix de fichier du système, sans figer l'application.
@@ -193,10 +235,11 @@ impl App {
                 Ok(()) => end(
                     t!("Sauvegarde enregistrée", "Backup saved", "Back-up opgeslagen"),
                     tf!(
-                        "Messages : {}. Contacts : {}. Gardez une copie de ce fichier ailleurs que sur cet ordinateur, par exemple sur une clé USB. Il n'est pas protégé par un mot de passe : qui le possède peut lire vos messages.",
-                        "Messages: {}. Contacts: {}. Keep a copy of this file somewhere other than this computer, on a USB stick for example. It is not protected by a password: anyone who has it can read your messages.", "Berichten: {}. Contacten: {}. Bewaar een kopie van dit bestand ergens anders dan op deze computer, bijvoorbeeld op een USB-stick. Het is niet beveiligd met een wachtwoord: wie het heeft, kan je berichten lezen.",
+                        "Messages : {}. Contacts : {}. Canaux : {}. Gardez une copie de ce fichier ailleurs que sur cet ordinateur, par exemple sur une clé USB. Il n'est pas protégé par un mot de passe : qui le possède peut lire vos messages et vos canaux.",
+                        "Messages: {}. Contacts: {}. Channels: {}. Keep a copy of this file somewhere other than this computer, on a USB stick for example. It is not protected by a password: anyone who has it can read your messages and channels.", "Berichten: {}. Contacten: {}. Kanalen: {}. Bewaar een kopie van dit bestand ergens anders dan op deze computer, bijvoorbeeld op een USB-stick. Het is niet beveiligd met een wachtwoord: wie het heeft, kan je berichten en kanalen lezen.",
                         self.store.count(),
-                        self.store.contacts().len()
+                        self.store.contacts().len(),
+                        self.store.channels().len()
                     ),
                 ),
                 Err(_) => end(
@@ -216,7 +259,7 @@ impl App {
 
     pub(super) fn restore(&mut self, backup: Backup) -> Step {
         let before = (self.store.lang, self.store.shade);
-        let (missing, listed) = (self.missing_contacts(&backup.data), !backup.data.contacts().is_empty());
+        let (missing, listed) = (self.missing(&backup.data), !backup.data.contacts().is_empty() || !backup.data.channels().is_empty());
         let added = self.store.absorb(backup.data);
         // Seuls les réglages restés par défaut ont pu changer.
         if let Some(lang) = self.store.lang.filter(|_| before.0.is_none()) {
@@ -240,9 +283,9 @@ impl App {
         if listed && self.phase != Phase::Ready {
             text.push(' ');
             text.push_str(t!(
-                "Pour remettre aussi les contacts, connectez votre module, puis restaurez à nouveau ce fichier.",
-                "To put the contacts back too, connect your module, then restore this file again.",
-                "Om ook de contacten terug te zetten, verbind je module en zet dit bestand opnieuw terug."
+                "Pour remettre aussi les contacts et les canaux, connectez votre module, puis restaurez à nouveau ce fichier.",
+                "To put the contacts and channels back too, connect your module, then restore this file again.",
+                "Om ook de contacten en kanalen terug te zetten, verbind je module en zet dit bestand opnieuw terug."
             ));
         }
         Step::End { title: t!("Sauvegarde restaurée", "Backup restored", "Back-up teruggezet"), text, missing }
@@ -253,13 +296,8 @@ impl Refill {
     fn stopped(&self, why: &str) -> Step {
         let done = self.total - self.left.len();
         end(
-            t!("Contacts en partie restaurés", "Contacts partly restored", "Contacten gedeeltelijk teruggezet"),
-            tf!(
-                "Contacts remis dans votre module : {done} sur {}. {why}",
-                "Contacts put back on your module: {done} of {}. {why}",
-                "Contacten teruggezet in je module: {done} van {}. {why}",
-                self.total
-            ),
+            t!("Module en partie restauré", "Module partly restored", "Module gedeeltelijk teruggezet"),
+            tf!("Remis dans votre module : {done} sur {}. {why}", "Put back on your module: {done} of {}. {why}", "Teruggezet in je module: {done} van {}. {why}", self.total),
         )
     }
 }
@@ -286,7 +324,14 @@ fn backup_body(ui: &mut Ui, p: &Palette, step: &Step) -> Next {
                     "Bewaar je gesprekken, contacten en instellingen in een bestand, om ze terug te vinden op een andere computer of als er iets misgaat."
                 ),
             );
-            say(ui, t!("Vos canaux n'y sont pas : c'est votre module qui les garde.", "Your channels are not in it: your module keeps them.", "Je kanalen zitten er niet in: je module bewaart die."));
+            say(
+                ui,
+                t!(
+                    "Les canaux de votre module y sont aussi, avec leur clé, pour pouvoir les y remettre.",
+                    "Your module's channels are in it too, with their keys, so they can be put back.",
+                    "De kanalen van je module zitten er ook in, met hun sleutel, zodat ze teruggezet kunnen worden."
+                ),
+            );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if button(ui, p, t!("Sauvegarder", "Back up", "Back-up maken"), Look::Primary, free).clicked() {
@@ -304,12 +349,13 @@ fn backup_body(ui: &mut Ui, p: &Palette, step: &Step) -> Next {
             title(ui, t!("Restaurer cette sauvegarde ?", "Restore this backup?", "Deze back-up terugzetten?"));
             let when = local(backup.at);
             let found = tf!(
-                "Sauvegarde du {}. Messages : {}. Contacts : {}.",
-                "Backup made on {}. Messages: {}. Contacts: {}.",
-                "Back-up van {}. Berichten: {}. Contacten: {}.",
+                "Sauvegarde du {}. Messages : {}. Contacts : {}. Canaux : {}.",
+                "Backup made on {}. Messages: {}. Contacts: {}. Channels: {}.",
+                "Back-up van {}. Berichten: {}. Contacten: {}. Kanalen: {}.",
                 when.format(t!("%d/%m/%Y à %H:%M", "%-d %b %Y at %H:%M", "%d/%m/%Y om %H:%M")),
                 backup.data.count(),
-                backup.data.contacts().len()
+                backup.data.contacts().len(),
+                backup.data.channels().len()
             );
             ui.add(egui::Label::new(RichText::new(found).font(medium(14.0))).wrap());
             ui.add_space(2.0);
@@ -335,12 +381,25 @@ fn backup_body(ui: &mut Ui, p: &Palette, step: &Step) -> Next {
             title(ui, heading);
             say(ui, text);
             if !missing.is_empty() {
-                let count = tf!(
-                    "Contacts de la sauvegarde absents de votre module : {}.",
-                    "Contacts in the backup that your module does not have: {}.",
-                    "Contacten uit de back-up die niet in je module staan: {}.",
-                    missing.len()
-                );
+                let contacts = missing.iter().filter(|m| matches!(m, Put::Contact(_))).count();
+                let channels = missing.len() - contacts;
+                let count = match (contacts, channels) {
+                    (_, 0) => tf!(
+                        "Contacts de la sauvegarde absents de votre module : {contacts}.",
+                        "Contacts in the backup that your module does not have: {contacts}.",
+                        "Contacten uit de back-up die niet in je module staan: {contacts}."
+                    ),
+                    (0, _) => tf!(
+                        "Canaux de la sauvegarde absents de votre module : {channels}.",
+                        "Channels in the backup that your module does not have: {channels}.",
+                        "Kanalen uit de back-up die niet in je module staan: {channels}."
+                    ),
+                    _ => tf!(
+                        "Absents de votre module : {contacts} contacts et {channels} canaux de la sauvegarde.",
+                        "Missing from your module: {contacts} contacts and {channels} channels from the backup.",
+                        "Niet in je module: {contacts} contacten en {channels} kanalen uit de back-up."
+                    ),
+                };
                 ui.add(egui::Label::new(RichText::new(count).font(medium(14.0))).wrap());
             }
             ui.add_space(4.0);
@@ -354,13 +413,13 @@ fn backup_body(ui: &mut Ui, p: &Palette, step: &Step) -> Next {
             });
         }
         Step::Refill(refill) => {
-            title(ui, t!("Contacts en cours de restauration", "Restoring contacts", "Contacten worden teruggezet"));
+            title(ui, t!("Restauration du module", "Restoring the module", "Module wordt teruggezet"));
             say(
                 ui,
                 &tf!(
-                    "Gardez le module à proximité. Contacts remis : {} sur {}.",
-                    "Keep the module close by. Contacts put back: {} of {}.",
-                    "Hou de module dichtbij. Teruggezette contacten: {} van {}.",
+                    "Gardez le module à proximité. Remis : {} sur {}.",
+                    "Keep the module close by. Put back: {} of {}.",
+                    "Hou de module dichtbij. Teruggezet: {} van {}.",
                     refill.total - refill.left.len(),
                     refill.total
                 ),

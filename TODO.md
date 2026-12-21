@@ -2,7 +2,8 @@
 
 ## À essayer avec un vrai module
 
-- [ ] Remettre les contacts d'une sauvegarde dans le module
+- [ ] Remettre les contacts et les canaux d'une sauvegarde dans le module
+- [ ] Ajouter, supprimer et partager un canal ; supprimer un contact
 - [ ] Renvoyer un message privé par un nouveau chemin
 - [ ] Mise à jour automatique sur un vrai Windows et un vrai Linux
 
@@ -12,13 +13,11 @@
 - [ ] Enregistrer le mot de passe de son relais pour le configurer dans l'app
 - [ ] Synchroniser l'horloge automatiquement au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app la règle à chaque connexion et sur demande.
 - [ ] Mettre à jour le micrologiciel du module Companion et du relais
-- [ ] Sauvegarder aussi les canaux du module
 - [ ] Historique des tests de chaque relais, pour comparer les positions d'antenne
 
 ## Messages
 
 - [ ] Notifications de message privé
-- [ ] Ajouter et partager des canaux par QR code
 
 ## Application
 
@@ -30,6 +29,13 @@
 
 # Fait
 
+- [x] Ajouter un canal par son lien, sa clé ou l'image de son QR code, en créer un, et le partager
+- [x] Sauvegarder aussi les canaux du module
+- [x] QR code de son module et de chaque contact
+- [x] Conversations en favori ou en sourdine (ni compteur ni pastille)
+- [x] Supprimer un canal ou un contact, après confirmation
+- [x] Colonne des conversations ajustable à la souris
+- [x] Confirmation avant de fermer l'app, sauf pour « Redémarrer maintenant »
 - [x] Nombre de messages non lus sur l'icône du Dock (macOS)
 - [x] Mises à jour automatiques, installées à la fermeture de l'app
 - [x] Fenêtre « Quoi de neuf » après une mise à jour

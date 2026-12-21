@@ -519,6 +519,19 @@ pub mod cmd {
     pub fn channel(index: u8) -> Vec<u8> {
         vec![31, index]
     }
+    /// Range un canal à cette place. Un nom vide et une clé nulle libèrent la place.
+    pub fn set_channel(index: u8, name: &str, secret: &[u8; 16]) -> Vec<u8> {
+        let mut v = vec![32, index];
+        let mut field = [0u8; 32];
+        let name = crate::card::shortened(name, 31);
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        v.extend_from_slice(&field);
+        v.extend_from_slice(secret);
+        v
+    }
+    pub fn remove_contact(key: &Key) -> Vec<u8> {
+        [&[15], &key[..]].concat()
+    }
     pub fn next_message() -> Vec<u8> {
         vec![10]
     }
@@ -595,6 +608,18 @@ pub fn text_limit(channel: bool, my_name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_documented_channel_slot() {
+        let f = cmd::set_channel(1, "SMS", &[7; 16]);
+        assert_eq!((f.len(), &f[..5], &f[34..]), (50, &[0x20, 0x01, b'S', b'M', b'S'][..], &[7; 16][..]));
+        assert!(f[5..34].iter().all(|b| *b == 0));
+        assert_eq!(cmd::set_channel(2, "", &[0; 16]), [&[0x20, 2][..], &[0; 48]].concat());
+        // Coupé avant le 32e octet, et jamais au milieu d'une lettre.
+        let long = cmd::set_channel(3, &"é".repeat(20), &[1; 16]);
+        assert_eq!((&long[2..32], long[32], long[33]), ("é".repeat(15).as_bytes(), 0, 0));
+        assert_eq!(cmd::remove_contact(&[9; 32]), [&[15][..], &[9; 32]].concat());
+    }
 
     #[test]
     fn reads_documented_channel_message() {

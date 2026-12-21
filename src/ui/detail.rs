@@ -174,7 +174,7 @@ impl App {
     pub(super) fn direct_block(&mut self, ui: &mut Ui) {
         let p = self.p;
         let list = self.direct_relays();
-        let width = SIDE - 24.0;
+        let width = side() - 24.0;
         let lines: Vec<_> = list
             .iter()
             .map(|r| {
@@ -201,7 +201,7 @@ impl App {
         let body = if list.is_empty() { empty.size().y + 6.0 } else { heights.iter().sum() };
         let body = body.min((ui.clip_rect().height() * 0.33).clamp(130.0, 260.0));
 
-        let (area, _) = ui.allocate_exact_size(vec2(SIDE, body + 42.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(side(), body + 42.0), Sense::hover());
         let card = area.shrink2(vec2(12.0, 0.0));
         ui.painter().rect(card, 12.0, p.bg, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
         let title = pos2(card.left() + 14.0, card.top() + 19.0);

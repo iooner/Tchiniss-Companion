@@ -21,6 +21,8 @@ pub enum Problem {
     Long,
     /// Lien de canal, pas de contact.
     Channel,
+    /// Lien de contact, pas de canal.
+    Contact,
 }
 
 /// Une clé publique s'écrit avec 64 caractères hexadécimaux.
@@ -209,6 +211,98 @@ pub fn authentic(packet: &Packet) -> bool {
 /// Le module garde 31 octets d'un nom.
 pub const NAME_LIMIT: usize = 31;
 
+/// Au plus `limit` octets, sans couper une lettre.
+pub fn shortened(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Canal tiré d'un lien `meshcore://channel/add`, ou d'une clé seule. Le nom est vide si le texte n'en donne pas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelCard {
+    pub name: String,
+    pub secret: [u8; 16],
+}
+
+/// Une clé de canal s'écrit avec 32 caractères hexadécimaux, ou 24 en base64.
+pub fn read_channel(text: &str) -> Result<ChannelCard, Problem> {
+    let mut text = text.trim().replace("&amp;", "&");
+    if !text.contains('=') && text.to_ascii_lowercase().contains("%3d") {
+        text = decode(&text);
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("contact/add") || lower.contains("public_key") {
+        return Err(Problem::Contact);
+    }
+    let name = value(&text, &lower, "name").map(name_in).unwrap_or_default();
+    let raw = value(&text, &lower, "secret").map_or(text.as_str(), |v| v.split(['&', ' ', '\n']).next().unwrap_or_default());
+    let found = digits(&raw.to_ascii_lowercase(), 32);
+    if found.len() == 32 {
+        let mut secret = [0; 16];
+        for (i, byte) in secret.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&found[i * 2..i * 2 + 2], 16).map_err(|_| Problem::NoKey)?;
+        }
+        return Ok(ChannelCard { name, secret });
+    }
+    if let Some(secret) = base64(raw.trim()).and_then(|b| <[u8; 16]>::try_from(b).ok()) {
+        return Ok(ChannelCard { name, secret });
+    }
+    // Quelques lettres de a à f dans un mot ne font pas une clé commencée, sauf après « secret= ».
+    let started = value(&text, &lower, "secret").is_some() || found.len() >= 16;
+    match found.len() {
+        0 => Err(Problem::NoKey),
+        _ if !started => Err(Problem::NoKey),
+        n if n < 32 => Err(Problem::Short(32 - n)),
+        _ => Err(Problem::Long),
+    }
+}
+
+fn base64(text: &str) -> Option<Vec<u8>> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let text = text.trim_end_matches('=');
+    if text.len() < 22 {
+        return None;
+    }
+    let mut out = vec![];
+    let (mut bits, mut count) = (0u32, 0);
+    for c in text.bytes() {
+        bits = bits << 6 | ALPHABET.iter().position(|a| *a == c)? as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Clé du canal « Public », la même sur tous les modules MeshCore.
+pub const PUBLIC_SECRET: [u8; 16] = [0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72];
+
+/// Nom écrit pour un lien : lettres et chiffres tels quels, le reste encodé.
+fn encoded(name: &str) -> String {
+    name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Lien à partager, compris par les applications MeshCore.
+pub fn channel_link(name: &str, secret: &[u8; 16]) -> String {
+    format!("meshcore://channel/add?name={}&secret={}", encoded(name), crate::protocol::hex(secret))
+}
+
+/// Lien d'un contact, comme celui que montrent les applications MeshCore.
+pub fn contact_link(name: &str, key: &Key, kind: NodeKind) -> String {
+    format!("meshcore://contact/add?name={}&public_key={}&type={}", encoded(name), crate::protocol::hex(key), kind.byte())
+}
+
+/// Les canaux publics par nom, comme `#randonnee`, ont pour clé le début de l'empreinte de leur nom.
+pub fn hashtag_secret(name: &str) -> [u8; 16] {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, name.as_bytes());
+    digest.as_ref()[..16].try_into().expect("16 octets")
+}
+
 impl Card {
     pub fn contact(&self, name: &str, kind: NodeKind, now: u32) -> Contact {
         Contact::by_hand(&self.key, kind, name, self.position, now)
@@ -263,6 +357,33 @@ mod tests {
         for text in ["", "bonjour", "name=Balcon&type=1", "public_key=", "facade decade", "%", "%f", "é=é&key=é", "meshcore://"] {
             assert_eq!(read(text), Err(Problem::NoKey), "{text}");
         }
+    }
+
+    #[test]
+    fn a_channel_is_read_from_its_link_or_its_key() {
+        let public = [0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a, 0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72];
+        let card = |name: &str| Ok(ChannelCard { name: name.into(), secret: public });
+        assert_eq!(read_channel("meshcore://channel/add?name=Public&secret=8b3387e9c5cdea6ac9e5edbaa115cd72"), card("Public"));
+        assert_eq!(read_channel("8B33 87E9 C5CD EA6A C9E5 EDBA A115 CD72"), card(""));
+        assert_eq!(read_channel("izOH6cXN6mrJ5e26oRXNcg=="), card(""));
+        assert_eq!(read_channel(&channel_link("Rando & vélo", &public)), card("Rando & vélo"));
+        assert_eq!(read_channel("secret=8b3387e9c5cdea6ac9e5edbaa115"), Err(Problem::Short(4)));
+        assert_eq!(read_channel(&format!("meshcore://contact/add?name=A&public_key={KEY}")), Err(Problem::Contact));
+        assert_eq!(read_channel("bonjour"), Err(Problem::NoKey));
+    }
+
+    #[test]
+    fn a_contact_link_reads_back() {
+        let key = key_from(KEY).unwrap();
+        let link = contact_link("Balcon & co", &key, NodeKind::Repeater);
+        assert_eq!(read(&link), Ok(Card { key, name: "Balcon & co".into(), kind: Some(NodeKind::Repeater), position: None }));
+    }
+
+    /// Exemple donné par la documentation du protocole.
+    #[test]
+    fn a_hashtag_channel_key_comes_from_its_name() {
+        assert_eq!(crate::protocol::hex(&hashtag_secret("#test")), "9cd8fcf22a47333b591d96a2b848b73f");
+        assert_eq!(shortened("aé", 2), "a");
     }
 
     #[test]

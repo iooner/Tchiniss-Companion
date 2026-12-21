@@ -343,3 +343,37 @@ pub fn send_arrow(painter: &Painter, center: Pos2, color: Color32) {
 pub fn chevron(painter: &Painter, center: Pos2, color: Color32) {
     painter.add(Shape::line(vec![center + vec2(-2.5, -4.5), center + vec2(2.0, 0.0), center + vec2(-2.5, 4.5)], Stroke::new(1.6, color)));
 }
+
+/// Petit QR code : trois carrés de repérage et quelques points.
+pub fn qr_glyph(painter: &Painter, center: Pos2, color: Color32) {
+    let corner = center - vec2(8.0, 8.0);
+    for (x, y) in [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)] {
+        let square = Rect::from_min_size(corner + vec2(x, y), vec2(6.0, 6.0));
+        painter.rect_stroke(square, 1.0, Stroke::new(1.4, color), StrokeKind::Inside);
+        painter.rect_filled(Rect::from_center_size(square.center(), vec2(2.0, 2.0)), 0.0, color);
+    }
+    for (x, y) in [(10.0, 10.0), (14.0, 10.0), (12.0, 12.0), (10.0, 14.0), (14.0, 14.0), (7.0, 12.0), (12.0, 7.0)] {
+        painter.rect_filled(Rect::from_min_size(corner + vec2(x, y), vec2(2.0, 2.0)), 0.0, color);
+    }
+}
+
+/// Étoile pleine des favoris.
+pub fn star(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    let point = |i: usize| {
+        let angle = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+        center + vec2(angle.cos(), angle.sin()) * if i.is_multiple_of(2) { r } else { r * 0.45 }
+    };
+    // Cinq triangles depuis le centre : une forme creuse ne se remplit pas bien d'un seul tenant.
+    for i in (0..10).step_by(2) {
+        painter.add(Shape::convex_polygon(vec![center, point((i + 9) % 10), point(i), point(i + 1)], color, Stroke::NONE));
+    }
+}
+
+/// Haut-parleur barré de la sourdine.
+pub fn muted(painter: &Painter, center: Pos2, color: Color32) {
+    let c = center - vec2(1.5, 0.0);
+    painter.add(Shape::convex_polygon(vec![c + vec2(-4.5, -2.0), c + vec2(-1.5, -2.0), c + vec2(2.0, -5.0), c + vec2(2.0, 5.0), c + vec2(-1.5, 2.0), c + vec2(-4.5, 2.0)], color, Stroke::NONE));
+    let pen = Stroke::new(1.4, color);
+    painter.line_segment([center + vec2(2.5, -2.5), center + vec2(7.0, 2.5)], pen);
+    painter.line_segment([center + vec2(2.5, 2.5), center + vec2(7.0, -2.5)], pen);
+}

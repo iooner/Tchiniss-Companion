@@ -1,6 +1,6 @@
 [package]
 name = "tchiniss-companion"
-version = "1.1.4"
+version = "1.1.5"
 edition = "2021"
 rust-version = "1.96"
 publish = false
@@ -19,7 +19,10 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# QR codes des canaux : les dessiner, et les lire dans une image.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rqrr = { version = "0.11", default-features = false }
 sys-locale = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Fenêtre du système pour choisir un fichier.

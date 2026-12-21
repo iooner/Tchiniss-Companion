@@ -1,12 +1,16 @@
-//! Menu macOS : le nom de l'application et la fenêtre « About ». Aussi la pastille de l'icône du Dock.
+//! Menu macOS : le nom de l'application, la fenêtre « About » et « Quitter », qui demande d'abord confirmation. Aussi la pastille de l'icône du Dock.
 
 use crate::ui::about::{Piece, CREDIT};
 use crate::APP_NAME;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{class, define_class, msg_send, sel, ClassType};
 use objc2_foundation::{NSRange, NSString};
 use std::path::Path;
+use std::sync::OnceLock;
+
+/// Pour réveiller l'application quand « Quitter » est choisi dans le menu.
+static WAKE: OnceLock<eframe::egui::Context> = OnceLock::new();
 
 define_class!(
     // SAFETY : NSObject n'impose rien à ses sous-classes, et celle-ci n'a pas de Drop.
@@ -18,6 +22,14 @@ define_class!(
         #[unsafe(method(show:))]
         fn show(&self, _sender: Option<&AnyObject>) {
             present();
+        }
+
+        #[unsafe(method(quit:))]
+        fn quit(&self, _sender: Option<&AnyObject>) {
+            crate::ui::quit::MENU_QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(ctx) = WAKE.get() {
+                ctx.request_repaint();
+            }
         }
     }
 );
@@ -55,17 +67,30 @@ fn menu() -> Option<Retained<AnyObject>> {
     }
 }
 
-/// Fait ouvrir notre fenêtre par la première ligne du menu.
-pub fn install() {
+/// Fait ouvrir notre fenêtre par la première ligne du menu, et passer « Quitter » par notre question.
+pub fn install(ctx: &eframe::egui::Context) {
+    let _ = WAKE.set(ctx.clone());
     let Some(menu) = menu() else { return };
     // SAFETY : le menu ne retient pas sa cible ; on la garde donc en vie jusqu'à la fin du programme.
     unsafe {
-        let item: Option<Retained<AnyObject>> = msg_send![&*menu, itemAtIndex: 0isize];
-        let Some(item) = item else { return };
         let target: Retained<About> = msg_send![About::class(), new];
         let target = Retained::into_raw(target);
-        let _: () = msg_send![&*item, setTarget: target];
-        let _: () = msg_send![&*item, setAction: sel!(show:)];
+        let item: Option<Retained<AnyObject>> = msg_send![&*menu, itemAtIndex: 0isize];
+        if let Some(item) = item {
+            let _: () = msg_send![&*item, setTarget: target];
+            let _: () = msg_send![&*item, setAction: sel!(show:)];
+        }
+        // La ligne qui termine l'application, où qu'elle soit dans le menu.
+        let count: isize = msg_send![&*menu, numberOfItems];
+        for index in 0..count {
+            let item: Option<Retained<AnyObject>> = msg_send![&*menu, itemAtIndex: index];
+            let Some(item) = item else { continue };
+            let action: Option<Sel> = msg_send![&*item, action];
+            if action == Some(sel!(terminate:)) {
+                let _: () = msg_send![&*item, setTarget: target];
+                let _: () = msg_send![&*item, setAction: sel!(quit:)];
+            }
+        }
     }
 }
 

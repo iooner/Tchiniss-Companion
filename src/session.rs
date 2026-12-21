@@ -18,12 +18,28 @@ pub struct Link {
 pub enum Command {
     Scan,
     StopScan,
-    Connect { id: String, name: String },
+    Connect {
+        id: String,
+        name: String,
+    },
     Demo,
     Disconnect,
-    SendDirect { msg: u64, key: Key, text: String, at: u32, attempt: u8 },
-    SendChannel { msg: u64, index: u8, text: String, at: u32 },
-    Advert { whole_mesh: bool },
+    SendDirect {
+        msg: u64,
+        key: Key,
+        text: String,
+        at: u32,
+        attempt: u8,
+    },
+    SendChannel {
+        msg: u64,
+        index: u8,
+        text: String,
+        at: u32,
+    },
+    Advert {
+        whole_mesh: bool,
+    },
     Refresh,
     Rename(String),
     SetPin(u32),
@@ -31,8 +47,21 @@ pub enum Command {
     SaveContact(Contact),
     ForgetPath(Key),
     SetClock,
-    TestLink { tag: u32, hash: Vec<u8> },
-    SetPosition { lat: f64, lon: f64 },
+    /// Un nom vide et une clé nulle libèrent la place.
+    SetChannel {
+        index: u8,
+        name: String,
+        secret: [u8; 16],
+    },
+    RemoveContact(Key),
+    TestLink {
+        tag: u32,
+        hash: Vec<u8>,
+    },
+    SetPosition {
+        lat: f64,
+        lon: f64,
+    },
     SetSharing(Sharing),
 }
 
@@ -83,6 +112,9 @@ pub enum Event {
         name: String,
         secret: [u8; 16],
     },
+    ChannelRemoved(u8),
+    /// Le module n'a pas pris ce canal.
+    ChannelRefused(u8),
     Direct {
         from: [u8; 6],
         hops: Option<u8>,
@@ -407,6 +439,18 @@ impl<F: Fn(Event)> Session<F> {
             Command::SaveContact(contact) => self.request(cmd::save_contact(&contact.body), REPLY, is_ok).await.map(|_| {
                 (self.emit)(Event::Contact { contact, saved: true });
             }),
+            Command::SetChannel { index, name, secret } => match self.request(cmd::set_channel(index, &name, &secret), REPLY, is_ok).await {
+                Ok(_) => {
+                    let name = crate::card::shortened(&name, 31).to_owned();
+                    (self.emit)(if name.is_empty() { Event::ChannelRemoved(index) } else { Event::Channel { index, name, secret } });
+                    Ok(())
+                }
+                Err(fail) => {
+                    (self.emit)(Event::ChannelRefused(index));
+                    Err(fail)
+                }
+            },
+            Command::RemoveContact(key) => self.request(cmd::remove_contact(&key), REPLY, is_ok).await.map(|_| (self.emit)(Event::ContactRemoved(key))),
             Command::SetClock => self.set_clock().await.map(|ahead| {
                 let text = match ahead {
                     // Le temps de l'échange, ou une horloge à la seconde près.
@@ -614,6 +658,28 @@ mod tests {
         let events = with_ready_session(vec![(10, Command::SetClock)], 15).await;
         assert_eq!(events.iter().filter(|e| matches!(e, Event::ClockAhead(0))).count(), 2);
         assert!(events.iter().any(|e| matches!(e, Event::Notice(text) if text == "Le module est à l'heure.")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn channels_and_contacts_come_and_go() {
+        let secret = [5; 16];
+        let script = vec![
+            (10, Command::SetChannel { index: 4, name: "Vélo".into(), secret }),
+            (1, Command::SetChannel { index: 1, name: String::new(), secret: [0; 16] }),
+            (1, Command::RemoveContact(sim::key_of("Pierre"))),
+            (1, Command::RemoveContact(sim::key_of("Pierre"))),
+            (1, Command::SetChannel { index: 200, name: "Trop loin".into(), secret }),
+            (1, Command::Refresh),
+        ];
+        let events = with_ready_session(script, 25).await;
+        assert!(events.iter().any(|e| matches!(e, Event::Channel { index: 4, name, secret: s } if name == "Vélo" && *s == secret)));
+        assert!(events.iter().any(|e| matches!(e, Event::ChannelRemoved(1))));
+        assert!(events.iter().any(|e| matches!(e, Event::ChannelRefused(200))));
+        let removed = events.iter().filter(|e| matches!(e, Event::ContactRemoved(k) if *k == sim::key_of("Pierre"))).count();
+        assert_eq!(removed, 1, "la seconde fois, le module ne le connaît plus");
+        // Relu ensuite : il n'est plus dans la liste du module.
+        let last = events.iter().rposition(|e| matches!(e, Event::ContactsTotal(_))).unwrap();
+        assert!(!events[last..].iter().any(|e| matches!(e, Event::Contact { contact, .. } if contact.key == sim::key_of("Pierre"))));
     }
 
     #[tokio::test(start_paused = true)]

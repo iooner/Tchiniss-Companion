@@ -20,8 +20,12 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 - Affiche les relais captés en direct, sur une carte, et teste chaque liaison en **réception (RX)** et en **émission (TX)**.
 - Montre, sur la fiche complète d'un contact, les derniers relais par lesquels il est passé.
 - Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation.
+- Montre le QR code de votre module, pour qu'on vous ajoute depuis un téléphone, et celui de chaque contact.
+- Ajoute un canal avec son lien, sa clé ou l'image de son QR code, en crée un privé ou public par son nom, et le partage par QR code ou en copiant son lien.
+- Supprime un canal ou un contact du module, après confirmation. Un clic droit sur une conversation la met en favori, en tête de liste, ou en sourdine, sans compteur ni pastille.
+- Demande confirmation avant de quitter, sauf si vous l'avez désactivé. La colonne des conversations s'élargit en tirant sur son bord.
 - Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
-- Sauvegarde les conversations, les contacts et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts peuvent aussi être remis dans un module remplacé ou réinitialisé.
+- Sauvegarde les conversations, les contacts, les canaux et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts et les canaux peuvent aussi être remis dans un module remplacé ou réinitialisé.
 - Se met à jour seule : une nouvelle version se télécharge en arrière-plan, s'installe quand vous quittez l'application, puis montre ce qui a changé.
 - Affiche le nombre de messages non lus dans le titre de la fenêtre et, sur macOS, sur l'icône du Dock.
 - Met l'horloge du module à l'heure, à chaque connexion ou sur demande.
@@ -73,11 +77,11 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
 
 ## Vie privée
 
-- Les conversations, une copie des contacts du module, les signaux relevés et vos réglages restent sur l'ordinateur. Ils y sont enregistrés **en clair**, dans un dossier réservé à votre compte :
+- Les conversations, une copie des contacts et des canaux du module, les signaux relevés et vos réglages restent sur l'ordinateur. Ils y sont enregistrés **en clair**, dans un dossier réservé à votre compte :
   - macOS : `~/Library/Application Support/Tchiniss Companion`
   - Linux : `~/.local/share/Tchiniss Companion`
   - Windows : `%APPDATA%\Tchiniss Companion`
-- Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts. Les canaux et la clé privée du module n'y sont pas.
+- Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts, ainsi que le nom et la clé de vos canaux : qui la possède peut lire ces canaux. La clé privée du module n'y est pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
 - L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version, et télécharge celle-ci si elle est plus récente. Aucun message, contact ni position du module n'est envoyé.
 - La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
@@ -95,7 +99,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.5` après `v1.1.4`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.5`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.6` après `v1.1.5`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.6`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
 
 Attention : une release publiée s'installe **sans rien demander** chez toutes les personnes qui ont l'application. Avant de remplacer l'ancienne version, l'application contrôle l'empreinte du fichier annoncée par GitHub et vérifie que la nouvelle démarre. Les fichiers ne portent pas de signature : la sécurité repose donc sur l'accès au compte GitHub. Pour retirer une version, supprimez sa release. Ceux qui l'ont déjà installée la gardent jusqu'à la suivante.
 
@@ -107,7 +111,7 @@ Attention : une release publiée s'installe **sans rien demander** chez toutes l
 | `src/session.rs` | Dialogue avec le module, une commande à la fois |
 | `src/ble.rs` | Recherche, connexion et reconnexion Bluetooth |
 | `src/trace.rs` | Parcours des messages |
-| `src/card.rs` | Lecture des liens de contact |
+| `src/card.rs` | Lecture des liens de contact et de canal |
 | `src/lang.rs` | Français, anglais et néerlandais : `t!("Bonjour", "Hello", "Hallo")` |
 | `src/sim.rs` | Module simulé, pour la démo et les tests |
 | `src/map.rs` | Fond de carte |

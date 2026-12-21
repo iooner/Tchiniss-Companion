@@ -1,4 +1,4 @@
-//! Réglages ouverts par la roue dentée : sauvegarde, version et nouveautés. Accessibles même sans module.
+//! Réglages ouverts par la roue dentée : sauvegarde, fermeture, version et nouveautés. Accessibles même sans module.
 
 use super::*;
 use crate::install::Why;
@@ -24,10 +24,15 @@ impl App {
         let frame = egui::Frame::new().fill(p.bg).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(24.0);
         let obstacle = self.installer.as_ref().err().copied();
         let mut next = Next::Stay;
+        let mut ask = !self.store.no_quit_question;
         let modal = egui::Modal::new(egui::Id::unique("settings")).frame(frame).backdrop_color(egui::Color32::from_black_alpha(110)).show(ctx, |ui| {
             ui.set_width(width);
-            next = body(ui, &p, &self.news.state, obstacle);
+            next = body(ui, &p, &self.news.state, obstacle, &mut ask);
         });
+        if ask == self.store.no_quit_question {
+            self.store.no_quit_question = !ask;
+            self.touch();
+        }
         self.settings = matches!(next, Next::Stay | Next::Look) && !modal.should_close();
         match next {
             Next::Stay | Next::Close => {}
@@ -40,7 +45,7 @@ impl App {
     }
 }
 
-fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>) -> Next {
+fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, ask: &mut bool) -> Next {
     let mut next = Next::Stay;
     let heading = |ui: &mut Ui, text: &str| {
         ui.add_space(12.0);
@@ -58,15 +63,18 @@ fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>) -> Next 
     say(
         ui,
         t!(
-            "Gardez une copie de vos conversations et de vos contacts, ou reprenez-en une.",
-            "Keep a copy of your conversations and contacts, or bring one back.",
-            "Bewaar een kopie van je gesprekken en contacten, of zet er een terug."
+            "Gardez une copie de vos conversations, de vos contacts et de vos canaux, ou reprenez-en une.",
+            "Keep a copy of your conversations, contacts and channels, or bring one back.",
+            "Bewaar een kopie van je gesprekken, contacten en kanalen, of zet er een terug."
         ),
         p.muted,
     );
     if button(ui, p, t!("Sauvegarder ou restaurer", "Back up or restore", "Back-up maken of terugzetten"), Look::Quiet, true).clicked() {
         next = Next::Backup;
     }
+
+    heading(ui, t!("Fermeture", "Quitting", "Afsluiten"));
+    ui.checkbox(ask, RichText::new(t!("Demander avant de quitter l'application", "Ask before quitting the app", "Vragen voordat de app afsluit")).size(13.5));
 
     heading(ui, &format!("Version {}", crate::VERSION));
     let (text, color) = match state {

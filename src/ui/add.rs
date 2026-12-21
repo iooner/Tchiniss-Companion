@@ -37,12 +37,9 @@ fn explain(problem: Problem) -> String {
             "De publieke sleutel is te lang. Hij moet 64 tekens tellen."
         )
         .into(),
-        Problem::Channel => t!(
-            "Ce lien est celui d'un canal. Ici, seuls les contacts peuvent être ajoutés.",
-            "This link is for a channel. Only contacts can be added here.",
-            "Deze link is van een kanaal. Hier kun je alleen contacten toevoegen."
-        )
-        .into(),
+        Problem::Channel => t!("Ce lien est celui d'un canal, pas d'un contact.", "This link is for a channel, not a contact.", "Deze link is van een kanaal, niet van een contact.").into(),
+        // Seule la lecture d'un canal le signale ; on le dit tout de même simplement.
+        Problem::Contact => t!("Ce lien est celui d'un contact.", "This link is for a contact.", "Deze link is van een contact.").into(),
     }
 }
 
@@ -82,6 +79,7 @@ impl App {
             Next::Stay => self.adding = Some(adding),
             Next::Close => {}
             Next::Open(key) => (self.tab, self.pane) = (Tab::Nodes, Pane::Node(key)),
+            Next::Channel(text) => self.joining = Some(super::channels::Joining::new(super::channels::Way::Join, text)),
             Next::Save(contact) => {
                 self.added = Some(contact.key);
                 self.send(Command::SaveContact(contact));
@@ -111,15 +109,20 @@ impl App {
         if field.changed() {
             adding.understand(self.live.as_ref());
         }
+        let mut channel = false;
         if !adding.text.trim().is_empty() {
             if let Err(problem) = card::read(&adding.text) {
                 ui.add(egui::Label::new(RichText::new(explain(problem)).color(p.warn).size(13.5)).wrap());
+                channel = problem == Problem::Channel && card::read_channel(&adding.text).is_ok();
             }
         }
         ui.add_space(8.0);
         let mut next = Next::Stay;
         ui.horizontal(|ui| {
-            if button(ui, &p, t!("Coller", "Paste", "Plakken"), Look::Primary, true).clicked() {
+            if channel && button(ui, &p, t!("Ajouter ce canal", "Add this channel", "Dit kanaal toevoegen"), Look::Primary, true).clicked() {
+                next = Next::Channel(adding.text.clone());
+            }
+            if button(ui, &p, t!("Coller", "Paste", "Plakken"), if channel { Look::Quiet } else { Look::Primary }, true).clicked() {
                 // Remplace ce qui s'y trouvait, au lieu de s'y ajouter.
                 adding.text.clear();
                 field.request_focus();
@@ -229,6 +232,8 @@ enum Next {
     Stay,
     Close,
     Open(Key),
+    /// Un lien de canal collé ici : on passe à l'ajout d'un canal.
+    Channel(String),
     Save(Contact),
 }
 
@@ -244,7 +249,7 @@ impl Adding {
     }
 }
 
-fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
+pub(super) fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
     let color = if on { p.accent } else { p.muted };
     let text = ui.painter().layout_no_wrap(label.to_owned(), medium(13.0), color);
     let (rect, response) = ui.allocate_exact_size(text.size() + vec2(22.0, 12.0), Sense::click());

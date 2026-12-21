@@ -4,7 +4,7 @@ use super::*;
 use crate::update::rank;
 
 /// Version des dernières nouveautés. Une version qui ne change rien de visible garde celles d'avant.
-const ABOUT: &str = "1.1.4";
+const ABOUT: &str = "1.1.5";
 
 struct Note {
     /// Version qui l'a apportée : qui en saute une voit aussi ce qu'elle changeait.
@@ -17,41 +17,49 @@ struct Note {
 fn notes() -> [Note; 5] {
     [
         Note {
-            since: "1.1.4",
-            title: t!("Pastille sur l'icône", "Badge on the icon", "Bolletje op het icoon"),
+            since: "1.1.5",
+            title: t!("Canaux", "Channels", "Kanalen"),
             text: t!(
-                "Sur Mac, l'icône de l'application dans le Dock montre combien de messages vous n'avez pas encore lus.",
-                "On a Mac, the app's icon in the Dock shows how many messages you have not read yet.",
-                "Op een Mac toont het icoon van de app in het Dock hoeveel berichten je nog niet hebt gelezen."
+                "Ajoutez un canal avec son lien, sa clé ou l'image de son QR code, créez-en un, et partagez-le d'un clic. Votre module a aussi son QR code, sur sa page.",
+                "Add a channel with its link, its key or a picture of its QR code, create one, and share it in one click. Your module has its own QR code too, on its page.",
+                "Voeg een kanaal toe met de link, de sleutel of een afbeelding van de QR-code, maak er een, en deel het met één klik. Ook je module heeft een QR-code, op de eigen pagina."
             ),
         },
         Note {
-            since: "1.1.3",
-            title: t!("Mises à jour automatiques", "Automatic updates", "Automatische updates"),
+            since: "1.1.5",
+            title: t!("Favoris et sourdine", "Favourites and mute", "Favorieten en dempen"),
             text: t!(
-                "Les nouvelles versions se téléchargent seules et s'installent quand vous quittez l'application.",
-                "New versions download by themselves and install when you quit the app.",
-                "Nieuwe versies worden vanzelf gedownload en geïnstalleerd wanneer je de app afsluit."
+                "Un clic droit sur une conversation la garde en haut de la liste, ou la fait taire : ni compteur, ni pastille.",
+                "Right-click a conversation to keep it at the top of the list, or to silence it: no counter, no badge.",
+                "Klik met de rechtermuisknop op een gesprek om het bovenaan te houden, of om het te dempen: geen teller, geen bolletje."
             ),
         },
         Note {
-            since: "1.1.2",
-            title: t!("Messages non lus", "Unread messages", "Ongelezen berichten"),
-            text: t!("Leur nombre s'affiche dans le titre de la fenêtre.", "Their number is shown in the window title.", "Het aantal staat in de titel van het venster."),
-        },
-        Note {
-            since: "1.1.2",
-            title: t!("Roue dentée", "Gear button", "Tandwiel"),
+            since: "1.1.5",
+            title: t!("Supprimer", "Delete", "Verwijderen"),
             text: t!(
-                "En bas de la fenêtre, elle réunit la sauvegarde, la version et ces nouveautés.",
-                "At the bottom of the window, it brings together backup, version and this list.",
-                "Onderaan het venster vind je er de back-up, de versie en deze lijst."
+                "Retirez un canal ou un contact de votre module, après confirmation.",
+                "Remove a channel or a contact from your module, after confirming.",
+                "Verwijder een kanaal of een contact van je module, na bevestiging."
             ),
         },
         Note {
-            since: "1.1.2",
-            title: t!("Horloge du module", "Module clock", "Klok van de module"),
-            text: t!("Mettez-la à l'heure en un clic, depuis la page de votre module.", "Set it in one click, from your module's page.", "Zet ze met één klik juist, op de pagina van je module."),
+            since: "1.1.5",
+            title: t!("Colonne ajustable", "Adjustable column", "Aanpasbare kolom"),
+            text: t!(
+                "Tirez sur le bord de la liste des conversations pour l'élargir. Un double-clic la remet comme avant.",
+                "Drag the edge of the conversation list to widen it. A double-click puts it back.",
+                "Sleep aan de rand van de gesprekkenlijst om ze breder te maken. Dubbelklikken zet ze terug."
+            ),
+        },
+        Note {
+            since: "1.1.5",
+            title: t!("Avant de quitter", "Before quitting", "Voor het afsluiten"),
+            text: t!(
+                "L'application demande confirmation avant de se fermer. Les canaux du module sont aussi dans la sauvegarde.",
+                "The app asks before it closes. Your module's channels are now in the backup too.",
+                "De app vraagt eerst of je wilt afsluiten. De kanalen van je module zitten nu ook in de back-up."
+            ),
         },
     ]
 }
@@ -124,6 +132,6 @@ mod tests {
         assert!(rank(ABOUT) <= rank(crate::VERSION), "nouveautés d'une version qui n'existe pas encore");
         assert_eq!(notes().iter().map(|n| rank(n.since)).max(), Some(rank(ABOUT)));
         let count = |seen| unseen(seen).len();
-        assert_eq!((count(None), count(Some("1.1.0")), count(Some("1.1.2")), count(Some("1.1.3")), count(Some(ABOUT))), (5, 5, 2, 1, 5));
+        assert_eq!((count(None), count(Some("1.1.0")), count(Some("1.1.4")), count(Some(ABOUT))), (5, 5, 5, 5));
     }
 }

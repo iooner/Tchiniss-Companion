@@ -2,7 +2,7 @@
 
 use crate::protocol::{hex, Key};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const KEEP: usize = 3000;
@@ -118,6 +118,15 @@ pub struct History {
     /// Contacts enregistrés dans le module, par clé complète. Il reste le seul à décider de cette liste.
     #[serde(default)]
     pub contacts: HashMap<String, Saved>,
+    /// Canaux vus sur le module, par clé, pour pouvoir les y remettre. Ceux supprimés depuis l'application s'en vont.
+    #[serde(default)]
+    pub channels: BTreeMap<String, String>,
+    /// Conversations épinglées en haut de la liste.
+    #[serde(default)]
+    pub pinned: BTreeSet<Conv>,
+    /// Conversations en sourdine : ni compteur ni pastille.
+    #[serde(default)]
+    pub muted: BTreeSet<Conv>,
 }
 
 /// De quoi remettre un contact dans un module, et nommer une conversation si le module l'a oublié.
@@ -166,6 +175,19 @@ impl History {
         true
     }
 
+    /// Oublie tout d'une conversation supprimée.
+    pub fn forget(&mut self, conv: &str) {
+        self.messages.retain(|m| m.conv != conv);
+        self.unread.remove(conv);
+        self.pinned.remove(conv);
+        self.muted.remove(conv);
+    }
+
+    /// Messages non lus qui comptent : ceux des conversations en sourdine sont lus plus tard, sans y être invité.
+    pub fn unread_total(&self) -> u32 {
+        self.unread.iter().filter(|(conv, _)| !self.muted.contains(*conv)).map(|(_, n)| n).sum()
+    }
+
     pub fn last(&self, conv: &str) -> Option<&Message> {
         self.messages.iter().rev().find(|m| m.conv == conv)
     }
@@ -209,6 +231,11 @@ impl History {
             self.contacts.entry(key).or_insert(Saved { here: false, ..contact });
         }
         self.place = self.place.or(other.place);
+        for (secret, name) in other.channels {
+            self.channels.entry(secret).or_insert(name);
+        }
+        self.pinned.extend(other.pinned);
+        self.muted.extend(other.muted);
         added
     }
 
@@ -250,6 +277,9 @@ impl History {
             s.position = s.position.filter(place);
         }
         self.contacts.retain(|key, _| key.len() == 64 && hexa(key));
+        self.channels.retain(|secret, name| secret.len() == 32 && hexa(secret) && !name.is_empty() && name.len() <= 31);
+        self.pinned.retain(|c| conv(c));
+        self.muted.retain(|c| conv(c));
         for c in self.contacts.values_mut() {
             c.position = c.position.filter(place);
             while c.name.len() > crate::card::NAME_LIMIT {
@@ -292,6 +322,12 @@ pub struct Store {
     /// Version dont les nouveautés ont déjà été vues.
     #[serde(default)]
     pub seen: Option<String>,
+    /// Ne plus demander confirmation avant de quitter.
+    #[serde(default)]
+    pub no_quit_question: bool,
+    /// Largeur choisie pour la colonne des conversations, en points.
+    #[serde(default)]
+    pub side: Option<f32>,
 }
 
 /// Apparence choisie.
@@ -391,6 +427,11 @@ impl Store {
         self.modules.values().flat_map(|h| &h.contacts).filter(|(_, c)| c.here).map(|(key, c)| (key.as_str(), c)).collect()
     }
 
+    /// Les canaux de tous les modules, par clé, une seule fois chacun.
+    pub fn channels(&self) -> BTreeMap<&str, &str> {
+        self.modules.values().flat_map(|h| &h.channels).map(|(secret, name)| (secret.as_str(), name.as_str())).collect()
+    }
+
     /// Les envois restés en suspens n'auront plus de réponse.
     pub fn settle(&mut self) {
         for message in self.modules.values_mut().flat_map(|h| &mut h.messages) {
@@ -423,6 +464,8 @@ impl Store {
             self.shade = other.shade;
         }
         self.no_place_offer |= other.no_place_offer;
+        self.no_quit_question |= other.no_quit_question;
+        self.side = self.side.or(other.side);
         added
     }
 }
