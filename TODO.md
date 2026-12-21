@@ -6,6 +6,7 @@
 - [ ] Ajouter, supprimer et partager un canal ; supprimer un contact
 - [ ] Renvoyer un message privé par un nouveau chemin
 - [ ] Mise à jour automatique sur un vrai Windows et un vrai Linux
+- [ ] Passage d'une 1.1.5 Linux à la 1.1.6 sur un vrai Linux : noms sans espace et liens aux anciennes places
 
 ## Module et relais
 
@@ -17,10 +18,13 @@
 
 ## Messages
 
+- [ ] Supprimer plusieurs canaux ou contacts d'un coup, après une seule confirmation
+- [ ] Ajouter plusieurs canaux ou contacts d'un coup, par exemple en collant une liste de liens
 - [ ] Notifications de message privé
 
 ## Application
 
+- [ ] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) quand plus personne n'a une version jusqu'à la 1.1.5
 - [ ] Logo près de l'horloge, sur Windows et macOS
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
@@ -29,6 +33,7 @@
 
 # Fait
 
+- [x] Sous Linux, programme, dossier et données en `tchiniss-companion`, sans espace, avec migration des anciennes installations
 - [x] Ajouter un canal par son lien, sa clé ou l'image de son QR code, en créer un, et le partager
 - [x] Sauvegarder aussi les canaux du module
 - [x] QR code de son module et de chaque contact

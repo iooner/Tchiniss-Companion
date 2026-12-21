@@ -18,7 +18,7 @@ const CONTENT: &str = "Tchiniss Companion.app";
 #[cfg(windows)]
 const CONTENT: &str = "Tchiniss Companion.exe";
 #[cfg(not(any(target_os = "macos", windows)))]
-const CONTENT: &str = "Tchiniss Companion/Tchiniss Companion";
+const CONTENT: &str = "tchiniss-companion/tchiniss-companion";
 
 /// Pourquoi la nouvelle version ne peut pas s'installer seule.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,8 +150,16 @@ impl Place {
 
 /// Ce qui sera remplacé : le dossier `.app` sur macOS, le programme ailleurs.
 fn application(exe: &Path) -> Result<PathBuf, Why> {
-    // Nom donné par `cargo build`, alors que les fichiers publiés portent celui de l'application.
-    if std::env::var_os(crate::ORIGIN).is_some() || exe.file_stem().is_some_and(|name| name == env!("CARGO_PKG_NAME")) {
+    if std::env::var_os(crate::ORIGIN).is_some() {
+        return Err(Why::Homemade);
+    }
+    // Sous Linux, le programme publié porte le même nom que celui de `cargo build`, mais il a son fichier `.desktop`.
+    // Sorti de son dossier et renommé à la main, il est publié lui aussi : seul `cargo build` donne ce nom sans le fichier.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    return if crate::linux::packaged(exe) || exe.file_name().is_some_and(|name| name != crate::linux::NAME) { Ok(exe.to_owned()) } else { Err(Why::Homemade) };
+    // Ailleurs, `cargo build` donne un autre nom que celui des fichiers publiés.
+    #[allow(unreachable_code)]
+    if exe.file_stem().is_some_and(|name| name == env!("CARGO_PKG_NAME")) {
         return Err(Why::Homemade);
     }
     if !cfg!(target_os = "macos") {
@@ -356,9 +364,25 @@ mod tests {
             let exe = "Tchiniss Companion.app/Contents/MacOS/Tchiniss Companion";
             assert_eq!(application(&Path::new("/Applications").join(exe)), Ok("/Applications/Tchiniss Companion.app".into()));
             assert_eq!(application(&Path::new("/private/var/folders/x/AppTranslocation/y/d").join(exe)), Err(Why::Moved));
-        } else {
-            assert_eq!(application(Path::new("/opt/Tchiniss Companion")), Ok("/opt/Tchiniss Companion".into()));
+        } else if cfg!(windows) {
+            assert_eq!(application(Path::new("C:/Apps/Tchiniss Companion.exe")), Ok("C:/Apps/Tchiniss Companion.exe".into()));
         }
+    }
+
+    /// Sous Linux, c'est le fichier `.desktop` posé à côté qui distingue le programme publié.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn the_published_linux_program_is_known_by_its_desktop_file() {
+        let folder = Folder::new("linux");
+        let exe = folder.0.join("tchiniss-companion/tchiniss-companion");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "programme").unwrap();
+        assert_eq!(application(&exe), Err(Why::Homemade));
+        fs::write(exe.with_file_name(crate::linux::DESKTOP), "[Desktop Entry]\n").unwrap();
+        assert_eq!(application(&exe), Ok(exe.clone()));
+        // Rangé ailleurs par la personne, sous un autre nom : il se met toujours à jour.
+        let moved = folder.0.join("Tchiniss Companion");
+        assert_eq!(application(&moved), Ok(moved.clone()));
     }
 
     #[test]
@@ -392,7 +416,8 @@ mod tests {
             run(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app)).unwrap();
             run(Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&packed)).unwrap();
         } else {
-            run(Command::new("tar").arg("-czf").arg(&packed).arg("-C").arg(&source).arg("Tchiniss Companion")).unwrap();
+            let top = CONTENT.split('/').next().unwrap();
+            run(Command::new("tar").arg("-czf").arg(&packed).arg("-C").arg(&source).arg(top)).unwrap();
         }
         fs::read(packed).unwrap()
     }

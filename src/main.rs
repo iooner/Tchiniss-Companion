@@ -8,6 +8,8 @@ mod ble;
 mod card;
 mod geoloc;
 mod install;
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+mod linux;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod mac_about;
@@ -26,6 +28,11 @@ use std::path::PathBuf;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_NAME: &str = "Tchiniss Companion";
+/// Identifiant de la fenêtre pour le système. Sous Linux, il correspond au fichier `.desktop`.
+#[cfg(any(target_os = "macos", windows))]
+const APP_ID: &str = APP_NAME;
+#[cfg(not(any(target_os = "macos", windows)))]
+const APP_ID: &str = linux::NAME;
 /// Un nom générique pour les serveurs : rien sur la personne ni sur son module n'est transmis.
 pub const USER_AGENT: &str = concat!("meshcore-desktop-companion/", env!("CARGO_PKG_VERSION"));
 
@@ -133,6 +140,11 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     mac_about::name_process();
     if !options.private() {
+        // Sous Linux, une installation à l'ancien nom, avec espace, se range d'abord sous le nom technique.
+        #[cfg(not(any(target_os = "macos", windows)))]
+        if let Ok(exe) = std::env::current_exe() {
+            linux::tidy(&exe);
+        }
         store::adopt_old_folder();
         // L'ordinateur s'est éteint avant que l'application ne soit quittée : la version prête s'installe maintenant.
         if let Ok(place) = install::Place::find() {
@@ -145,7 +157,7 @@ fn main() -> eframe::Result {
     let quiet = options.screenshot.is_some() || options.check_about.is_some();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        .with_app_id(APP_NAME)
+        .with_app_id(APP_ID)
         .with_icon(icon())
         .with_inner_size(options.size.unwrap_or(egui::vec2(980.0, 680.0)))
         .with_min_inner_size([720.0, 500.0]);

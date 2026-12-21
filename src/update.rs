@@ -45,7 +45,8 @@ fn file_name() -> String {
     match std::env::consts::OS {
         "macos" => "Tchiniss-Companion-macOS.zip".into(),
         "windows" => "Tchiniss-Companion-Windows.zip".into(),
-        _ => format!("Tchiniss-Companion-Linux-{}.tar.gz", std::env::consts::ARCH),
+        // Jusqu'à la 1.1.5 : « Tchiniss-Companion-Linux-… », encore publié pour elles.
+        _ => format!("tchiniss-companion-linux-{}.tar.gz", std::env::consts::ARCH),
     }
 }
 

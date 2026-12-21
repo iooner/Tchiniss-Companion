@@ -339,38 +339,92 @@ pub enum Shade {
     Night,
 }
 
-pub fn folder() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("TCHINISS_DATA") {
-        return Some(dir.into());
-    }
+/// Dossier qui contient celui des données.
+fn base() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
+    Some(if cfg!(target_os = "macos") {
         home()?.join("Library/Application Support")
     } else if cfg!(windows) {
         PathBuf::from(std::env::var_os("APPDATA")?)
     } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".local/share")))?
-    };
-    Some(current_or_old(&base))
+        // Vide ou relatif, il ne compte pas, comme le prévoit la norme XDG.
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(home()?.join(".local/share")))?
+    })
 }
 
-/// Premier nom du dossier, avant que l'application ne s'appelle Tchiniss Companion.
-const OLD_FOLDER: &str = "mesh-companion";
+pub fn folder() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("TCHINISS_DATA") {
+        return Some(dir.into());
+    }
+    Some(current_or_old(&base()?, NAME, OLD_NAMES))
+}
+
+/// Nom du dossier des données, puis ceux qu'il a portés avant, du plus récent au plus ancien.
+/// « mesh-companion » date d'avant le nom Tchiniss Companion ; sous Linux, le nom avec espace date d'avant la 1.1.6.
+#[cfg(any(target_os = "macos", windows))]
+const NAME: &str = crate::APP_NAME;
+#[cfg(any(target_os = "macos", windows))]
+const OLD_NAMES: &[&str] = &["mesh-companion"];
+#[cfg(not(any(target_os = "macos", windows)))]
+const NAME: &str = crate::linux::NAME;
+#[cfg(not(any(target_os = "macos", windows)))]
+const OLD_NAMES: &[&str] = &[crate::linux::OLD_NAME, "mesh-companion"];
 
 /// L'ancien dossier sert encore tant qu'il n'a pas pu être renommé : les conversations restent visibles.
-fn current_or_old(base: &Path) -> PathBuf {
-    let (new, old) = (base.join(crate::APP_NAME), base.join(OLD_FOLDER));
-    if !new.exists() && old.exists() {
-        old
-    } else {
-        new
+fn current_or_old(base: &Path, name: &str, old_names: &[&str]) -> PathBuf {
+    let new = base.join(name);
+    if new.exists() {
+        return new;
+    }
+    old_names.iter().map(|old| base.join(old)).find(|old| old.is_dir()).unwrap_or(new)
+}
+
+/// Donne au dossier des conversations son nom actuel. À faire une fois, au lancement.
+pub fn adopt_old_folder() {
+    if std::env::var_os("TCHINISS_DATA").is_some() {
+        return;
+    }
+    if let Some(base) = base() {
+        // Sous Linux, certaines personnes ont déjà renommé le dossier à la main : les deux peuvent avoir des messages.
+        adopt(&base, NAME, OLD_NAMES, cfg!(not(any(target_os = "macos", windows))));
     }
 }
 
-/// Donne au dossier des conversations le nom de l'application. À faire une fois, au lancement.
-pub fn adopt_old_folder() {
-    if let Some(old) = folder().filter(|f| f.ends_with(OLD_FOLDER)) {
-        let _ = std::fs::rename(&old, old.with_file_name(crate::APP_NAME));
+/// Renomme un ancien dossier, ou, si le nouveau existe déjà, y ajoute ses conversations quand `merge` le permet.
+/// L'ancien dossier est alors gardé de côté, jamais effacé. Un lien posé à la main n'est pas touché.
+fn adopt(base: &Path, name: &str, old_names: &[&str], merge: bool) {
+    let new = base.join(name);
+    for old in old_names.iter().map(|old| base.join(old)) {
+        let real = std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir());
+        if !real {
+            continue;
+        }
+        if std::fs::symlink_metadata(&new).is_err() {
+            let _ = std::fs::rename(&old, &new);
+            continue;
+        }
+        let same = std::fs::canonicalize(&old).ok().is_some_and(|o| std::fs::canonicalize(&new).ok() == Some(o));
+        if merge && !same {
+            merge_into(&old, &new, name);
+        }
+    }
+}
+
+fn merge_into(old: &Path, new: &Path, name: &str) {
+    let file = old.join("conversations.json");
+    if file.is_file() {
+        let theirs = Store::read(&file);
+        let mut ours = Store::read(&new.join("conversations.json"));
+        let last = ours.last.take().or_else(|| theirs.last.clone());
+        ours.absorb(theirs);
+        ours.last = last;
+        if ours.save_in(new).is_err() {
+            return;
+        }
+    }
+    let aside = (1..).map(|n| old.with_file_name(format!("{name}.ancien-{n}"))).find(|p| std::fs::symlink_metadata(p).is_err());
+    if let Some(aside) = aside {
+        let _ = std::fs::rename(old, aside);
     }
 }
 
@@ -408,7 +462,11 @@ impl Store {
 
     pub fn save(&self) -> std::io::Result<()> {
         let Some(folder) = folder() else { return Ok(()) };
-        prepare(&folder)?;
+        self.save_in(&folder)
+    }
+
+    fn save_in(&self, folder: &Path) -> std::io::Result<()> {
+        prepare(folder)?;
         let temporary = folder.join("conversations.json.tmp");
         std::fs::write(&temporary, serde_json::to_vec(self)?)?;
         std::fs::rename(temporary, folder.join("conversations.json"))
@@ -501,12 +559,51 @@ mod tests {
     #[test]
     fn the_old_folder_is_used_until_it_is_renamed() {
         let base = std::env::temp_dir().join(format!("companion-folder-{}", std::process::id()));
-        let (old, new) = (base.join(OLD_FOLDER), base.join(crate::APP_NAME));
-        assert_eq!(current_or_old(&base), new);
+        let (old, new) = (base.join(OLD_NAMES[0]), base.join(NAME));
+        assert_eq!(current_or_old(&base, NAME, OLD_NAMES), new);
         prepare(&old).unwrap();
-        assert_eq!(current_or_old(&base), old);
-        std::fs::rename(&old, &new).unwrap();
-        assert_eq!(current_or_old(&base), new);
+        assert_eq!(current_or_old(&base, NAME, OLD_NAMES), old);
+        adopt(&base, NAME, OLD_NAMES, false);
+        assert!(new.is_dir() && !old.exists());
+        assert_eq!(current_or_old(&base, NAME, OLD_NAMES), new);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Linux : dossier « Tchiniss Companion » d'avant la 1.1.6, et parfois un « tchiniss-companion » créé à la main.
+    #[test]
+    fn linux_data_moves_to_its_new_name_without_losing_anything() {
+        let olds = &["Tchiniss Companion", "mesh-companion"];
+        let base = std::env::temp_dir().join(format!("companion-donnees-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let say = |folder: &Path, text: &str, at: u32| {
+            let mut store = Store::read(&folder.join("conversations.json"));
+            store.history(&[1; 32]).receive("#Public".into(), None, text.into(), at, at as i64, None, None);
+            store.save_in(folder).unwrap();
+        };
+        let texts = |folder: &Path| Store::read(&folder.join("conversations.json")).history(&[1; 32]).messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        let (old, new) = (base.join("Tchiniss Companion"), base.join("tchiniss-companion"));
+
+        // Seulement l'ancien : il est renommé.
+        say(&old, "un", 1);
+        adopt(&base, "tchiniss-companion", olds, true);
+        assert_eq!((old.exists(), texts(&new)), (false, vec!["un".to_owned()]));
+
+        // Les deux, chacun avec ses messages : tout se retrouve dans le nouveau, l'ancien est gardé de côté.
+        say(&old, "deux", 2);
+        adopt(&base, "tchiniss-companion", olds, true);
+        assert_eq!(texts(&new), ["un", "deux"]);
+        assert!(!old.exists() && base.join("tchiniss-companion.ancien-1/conversations.json").is_file());
+        adopt(&base, "tchiniss-companion", olds, true);
+        assert_eq!(texts(&new), ["un", "deux"], "une seconde fois ne change rien");
+
+        // Un lien posé à la main, de l'ancien nom vers le nouveau : rien à faire.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("tchiniss-companion", &old).unwrap();
+            adopt(&base, "tchiniss-companion", olds, true);
+            assert!(std::fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+            assert_eq!(texts(&new), ["un", "deux"]);
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 

@@ -52,7 +52,7 @@ Téléchargez le fichier de votre système dans la page « Releases » du projet
 
 - **macOS** (Apple et Intel) : ouvrez le zip, puis glissez « Tchiniss Companion » dans Applications. Les mises à jour automatiques ne fonctionnent pas tant qu'elle reste dans Téléchargements. L'application n'est pas signée par un compte développeur Apple. À la première ouverture, macOS la bloque : allez dans Réglages Système, Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ».
 - **Windows** : ouvrez le zip et lancez « Tchiniss Companion ». Si Windows affiche un avertissement, choisissez « Informations complémentaires », puis « Exécuter quand même ».
-- **Linux** : décompressez l'archive et lancez « Tchiniss Companion ». Elle est construite sous Ubuntu 24.04, et un système plus ancien peut la refuser.
+- **Linux** : décompressez `tchiniss-companion-linux-x86_64.tar.gz` et lancez le programme `tchiniss-companion` qui s'y trouve, par exemple avec `./tchiniss-companion/tchiniss-companion`. Elle est construite sous Ubuntu 24.04, et un système plus ancien peut la refuser. Jusqu'à la 1.1.5, le dossier et le programme s'appelaient « Tchiniss Companion », avec un espace. Au premier lancement de la 1.1.6, ils prennent le nom `tchiniss-companion`, et un lien reste à chaque ancienne place pour que vos raccourcis marchent encore. Ce que vous aviez déjà renommé à la main est laissé tel quel.
 
 Les versions suivantes s'installent seules, à partir de la 1.1.3. Si l'application se trouve dans un dossier protégé, comme `/opt` ou `Program Files`, elle vous propose de les télécharger.
 
@@ -79,7 +79,7 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
 
 - Les conversations, une copie des contacts et des canaux du module, les signaux relevés et vos réglages restent sur l'ordinateur. Ils y sont enregistrés **en clair**, dans un dossier réservé à votre compte :
   - macOS : `~/Library/Application Support/Tchiniss Companion`
-  - Linux : `~/.local/share/Tchiniss Companion`
+  - Linux : `~/.local/share/tchiniss-companion`. Jusqu'à la 1.1.5, c'était `~/.local/share/Tchiniss Companion` : l'application le renomme d'elle-même. Si les deux existent, par exemple après un renommage à la main, leurs conversations sont réunies et l'ancien dossier est gardé de côté sous le nom `tchiniss-companion.ancien-1`.
   - Windows : `%APPDATA%\Tchiniss Companion`
 - Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts, ainsi que le nom et la clé de vos canaux : qui la possède peut lire ces canaux. La clé privée du module n'y est pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
@@ -97,7 +97,7 @@ cargo fmt --check
 
 ### Publier une version
 
-Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
+Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour Linux, il y en a deux : `tchiniss-companion-linux-…` est celui à télécharger, et `Tchiniss-Companion-Linux-…` sert seulement aux versions jusqu'à la 1.1.5 pour se mettre à jour seules. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
 L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.6` après `v1.1.5`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.6`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
 
