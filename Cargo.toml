@@ -1,6 +1,6 @@
 [package]
 name = "tchiniss-companion"
-version = "1.1.7"
+version = "1.1.8"
 edition = "2021"
 rust-version = "1.96"
 publish = false
@@ -28,6 +28,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Fenêtre du système pour choisir un fichier.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 notify-rust = { version = "4.19.1", default-features = false, features = ["d"] }
+whatlang = "0.18.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }

@@ -334,6 +334,15 @@ pub struct Store {
     /// Ne pas renvoyer seul un message privé resté sans confirmation.
     #[serde(default)]
     pub no_auto_resend: bool,
+    /// Ne pas proposer « Traduire » sous les messages.
+    #[serde(default)]
+    pub no_translate: bool,
+    /// La personne a accepté que le texte à traduire parte chez le service de traduction. Propre à cet ordinateur.
+    #[serde(default)]
+    pub translate_agreed: bool,
+    /// Adresse donnée au service de traduction pour une limite plus haute. Vide : aucune.
+    #[serde(default)]
+    pub translate_email: String,
     /// Largeur choisie pour la colonne des conversations, en points.
     #[serde(default)]
     pub side: Option<f32>,
@@ -535,6 +544,8 @@ impl Store {
         self.no_notifications |= other.no_notifications;
         self.silent |= other.silent;
         self.no_auto_resend |= other.no_auto_resend;
+        // L'accord et l'adresse pour la traduction ne viennent jamais d'une sauvegarde : ils se donnent sur chaque ordinateur.
+        self.no_translate |= other.no_translate;
         self.side = self.side.or(other.side);
         added
     }

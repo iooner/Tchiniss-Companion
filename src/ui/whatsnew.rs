@@ -4,7 +4,7 @@ use super::*;
 use crate::update::rank;
 
 /// Version des dernières nouveautés. Une version qui ne change rien de visible garde celles d'avant.
-const ABOUT: &str = "1.1.7";
+const ABOUT: &str = "1.1.8";
 
 struct Note {
     /// Version qui l'a apportée : qui en saute une voit aussi ce qu'elle changeait.
@@ -26,21 +26,21 @@ fn notes() -> [Note; 5] {
             ),
         },
         Note {
-            since: "1.1.7",
-            title: t!("Notifications", "Notifications", "Meldingen"),
+            since: "1.1.8",
+            title: t!("Traduire", "Translate", "Vertalen"),
             text: t!(
-                "Un message privé vous est signalé par le système, avec un son, sauf pour une conversation en sourdine. Les réglages permettent de le couper.",
-                "The system tells you about a private message, with a sound, except for a muted conversation. You can turn it off in the settings.",
-                "Het systeem meldt je een privébericht, met een geluid, behalve voor een gedempt gesprek. Je kunt dat uitzetten in de instellingen."
+                "Sous un message écrit dans une autre langue, « Traduire » le traduit d'un clic. Avant la première traduction, l'application dit où part le texte.",
+                "Under a message written in another language, “Translate” translates it in one click. Before the first translation, the app tells you where the text goes.",
+                "Onder een bericht in een andere taal vertaalt ‘Vertalen’ het met één klik. Voor de eerste vertaling zegt de app waar de tekst naartoe gaat."
             ),
         },
         Note {
             since: "1.1.7",
-            title: t!("Renvoi automatique", "Automatic resend", "Vanzelf opnieuw versturen"),
+            title: t!("Messages privés", "Private messages", "Privéberichten"),
             text: t!(
-                "Un message privé sans confirmation repart seul après 15 secondes, 1 minute puis 3 minutes. Un clic sur « Annuler » l'arrête.",
-                "A private message with no confirmation goes out again by itself after 15 seconds, 1 minute and then 3 minutes. One click on “Cancel” stops it.",
-                "Een privébericht zonder bevestiging vertrekt vanzelf opnieuw na 15 seconden, 1 minuut en dan 3 minuten. Eén klik op ‘Annuleren’ stopt het."
+                "Ils vous sont signalés par le système, avec un son, sauf en sourdine. Sans confirmation, ils repartent seuls après 15 secondes, 1 minute puis 3 minutes.",
+                "The system tells you about them, with a sound, unless muted. With no confirmation, they go out again by themselves after 15 seconds, 1 minute and then 3 minutes.",
+                "Het systeem meldt ze je, met een geluid, behalve als ze gedempt zijn. Zonder bevestiging vertrekken ze vanzelf opnieuw na 15 seconden, 1 minuut en dan 3 minuten."
             ),
         },
         Note {

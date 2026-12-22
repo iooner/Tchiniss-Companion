@@ -10,6 +10,7 @@
 - [ ] Notifications et leur son sur un vrai macOS, Windows et Linux
 - [ ] Icône près de l'horloge sur macOS et Windows, et point rouge sur l'icône de la barre des tâches sous Windows et Linux
 - [ ] Ajouter et supprimer plusieurs canaux et contacts d'un coup
+- [ ] Traduire un message avec MyMemory, avec et sans adresse e-mail, et le message quand la limite du jour est atteinte
 - [ ] Point rouge sous Linux avec Wayland, qui ne laisse pas une application changer son icône de fenêtre
 
 ## Module et relais
@@ -31,6 +32,9 @@
 
 ## Application
 
+- [ ] Traduire avec un serveur LibreTranslate choisi par la personne (adresse et clé dans les réglages), par exemple celui du hackerspace, à la place de MyMemory
+- [ ] Traduire sur l'ordinateur, sans internet, avec les modèles libres de Firefox (Bergamot)
+
 - [ ] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) quand plus personne n'a une version jusqu'à la 1.1.5
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
@@ -39,6 +43,7 @@
 
 # Fait
 
+- [x] « Traduire » sous un message dans une autre langue, avec MyMemory, après un accord qui dit ce qui part sur internet
 - [x] Supprimer plusieurs canaux ou contacts d'un coup, après une seule confirmation
 - [x] Ajouter plusieurs canaux ou contacts d'un coup, en collant une liste de liens
 - [x] Notifications de message privé, avec un son, en respectant la sourdine

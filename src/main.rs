@@ -23,6 +23,7 @@ mod sim;
 mod store;
 mod theme;
 mod trace;
+mod translate;
 #[cfg(any(target_os = "macos", windows))]
 #[cfg_attr(test, allow(dead_code))]
 mod tray;

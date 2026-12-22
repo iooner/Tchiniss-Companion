@@ -15,6 +15,7 @@ pub mod quit;
 mod retry;
 mod settings;
 mod sheet;
+mod translate;
 mod update;
 mod whatsnew;
 
@@ -233,6 +234,11 @@ pub struct App {
     bulk: Option<bulk::Bulk>,
     /// Fichier texte d'une conversation, en cours d'enregistrement.
     exporting: Option<mpsc::Receiver<Result<String, ()>>>,
+    /// Langue reconnue de chaque message reçu, quand elle est sûre.
+    languages: HashMap<u64, Option<&'static str>>,
+    translations: HashMap<u64, translate::Translated>,
+    /// Message à traduire, en attente de l'accord de la personne.
+    consent: Option<u64>,
     /// L'apparence vient d'être reprise d'une sauvegarde.
     new_shade: bool,
 
@@ -353,6 +359,9 @@ impl App {
             selecting: None,
             bulk: None,
             exporting: None,
+            languages: HashMap::new(),
+            translations: HashMap::new(),
+            consent: None,
             new_shade: false,
             program: crate::origin().and_then(|exe| built_at(&exe).map(|t| (exe, t))).filter(|_| !private),
             outdated: false,
@@ -1468,7 +1477,8 @@ impl App {
 
         // Messages
         let middle = Rect::from_min_max(pos2(area.left(), head.bottom() + 1.0), pos2(area.right(), foot.top()));
-        let (mut resend, mut detail, mut person, mut cancel) = (None, None, None, None);
+        let (mut resend, mut detail, mut person, mut cancel, mut translating) = (None, None, None, None, None);
+        self.learn_languages(conv);
         let online = self.online();
         let waits: HashMap<u64, u64> = self.retry.keys().filter_map(|id| Some((*id, self.retry_in(*id)?))).collect();
         let flash = self.flash.filter(|(_, at)| at.elapsed() < Duration::from_secs(3)).map(|(id, _)| id);
@@ -1484,7 +1494,8 @@ impl App {
                     ui.vertical_centered(|ui| ui.label(RichText::new(t!("Aucun message pour l'instant.", "No messages yet.", "Nog geen berichten.")).color(p.muted)));
                 }
                 for m in messages {
-                    let look = Look2 { online, wait: waits.get(&m.id).copied(), flash: flash == Some(m.id), jump: jump == Some(m.id) };
+                    let (offer, translation) = self.offer(m.id);
+                    let look = Look2 { online, wait: waits.get(&m.id).copied(), flash: flash == Some(m.id), jump: jump == Some(m.id), offer, translation };
                     if look.jump {
                         jump = None;
                     }
@@ -1493,6 +1504,8 @@ impl App {
                         Some(Act::Detail) => detail = Some(m.id),
                         Some(Act::Person) => person = m.author.clone(),
                         Some(Act::Cancel) => cancel = Some(m.id),
+                        Some(Act::Translate) => translating = Some((m.id, true)),
+                        Some(Act::Original) => translating = Some((m.id, false)),
                         None => {}
                     }
                     before = Some(m);
@@ -1511,6 +1524,11 @@ impl App {
         }
         if let Some(id) = cancel {
             self.cancel_retry(id);
+        }
+        match translating {
+            Some((id, true)) => self.ask_translation(id, &ui.ctx().clone()),
+            Some((id, false)) => self.hide_translation(id),
+            None => {}
         }
         if let Some(id) = resend {
             // Renvoyé à la main : les essais automatiques repartent de zéro.
@@ -1992,6 +2010,32 @@ impl App {
                     (self.jump, self.flash) = (Some(id), Some((id, Instant::now() + Duration::from_secs(60))));
                 }
             }
+            "translate" | "translate-done" | "translate-ask" => {
+                let conv = channel_conv("Public");
+                let t = now();
+                // Message inventé, dans une autre langue que celle de l'application.
+                let (author, text) = match crate::lang::get() {
+                    crate::lang::Lang::English => ("Hans", "Hallo zusammen, ist heute Abend jemand auf dem Berg unterwegs?"),
+                    _ => ("Ellie", "Hello everyone, is anyone heading up the hill tonight with a radio?"),
+                };
+                let Some(history) = self.history() else { return };
+                history.receive(conv.clone(), Some(author.into()), text.into(), t, t as i64, Some(2), None);
+                let id = history.messages.last().map(|m| m.id).unwrap_or_default();
+                self.open_chat(conv.clone());
+                self.learn_languages(&conv);
+                match view.as_str() {
+                    "translate-done" => {
+                        let shown = t!(
+                            "Bonjour à tous, quelqu'un monte sur la colline ce soir avec une radio ?",
+                            "Hello everyone, is anyone going up the mountain tonight?",
+                            "Hallo allemaal, gaat er vanavond iemand met een radio de heuvel op?"
+                        );
+                        self.translations.insert(id, translate::Translated::Done(shown.into()));
+                    }
+                    "translate-ask" => self.consent = Some(id),
+                    _ => {}
+                }
+            }
             "select" => {
                 let pierre = direct_conv(&crate::sim::key_of("Pierre"));
                 let other = self.live.as_ref().and_then(|l| l.channels.iter().find(|c| c.1 != "Public")).map(|c| channel_conv(&c.1));
@@ -2291,6 +2335,7 @@ impl App {
         self.retry_due(ctx);
         self.show_activity(ctx);
         self.exported();
+        self.translations_arrived();
         if let Some(since) = self.unsaved_since {
             if since.elapsed() > Duration::from_secs(1) {
                 self.save();
@@ -2344,6 +2389,7 @@ impl App {
         self.share_window(&ui.ctx().clone());
         self.delete_window(&ui.ctx().clone());
         self.bulk_window(&ui.ctx().clone());
+        self.consent_window(&ui.ctx().clone());
         self.backup_window(&ui.ctx().clone());
         self.settings_window(&ui.ctx().clone());
         self.whats_new_window(&ui.ctx().clone());
@@ -2580,11 +2626,14 @@ enum Act {
     Person,
     /// Ne plus renvoyer seul ce message.
     Cancel,
+    Translate,
+    /// Retirer la traduction.
+    Original,
 }
 
 /// Ce qui change l'allure d'une bulle.
 #[derive(Clone, Copy, Default)]
-struct Look2 {
+struct Look2<'a> {
     online: bool,
     /// Secondes avant le prochain essai automatique.
     wait: Option<u64>,
@@ -2592,6 +2641,8 @@ struct Look2 {
     flash: bool,
     /// Le faire venir sous les yeux.
     jump: bool,
+    offer: translate::Offer,
+    translation: Option<&'a str>,
 }
 
 /// Ce que l'on sait vraiment du sort d'un de nos messages.
@@ -2647,7 +2698,13 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, look:
         ui.add_space(3.0);
     }
     let text = ui.painter().layout(m.text.clone(), regular(14.5), p.ink, widest);
-    let size = text.size() + vec2(26.0, 18.0);
+    // La traduction prend place dans la bulle, sous le texte d'origine.
+    let translated = look.translation.map(|t| {
+        let label = ui.painter().layout_no_wrap(t!("Traduction automatique", "Automatic translation", "Automatische vertaling").to_owned(), medium(11.5), p.accent);
+        (label, ui.painter().layout(t.to_owned(), regular(14.5), p.ink, widest))
+    });
+    let extra = translated.as_ref().map_or(vec2(0.0, 0.0), |(label, t)| vec2((label.size().x.max(t.size().x) - text.size().x).max(0.0), label.size().y + t.size().y + 14.0));
+    let size = text.size() + vec2(26.0, 18.0) + extra;
     let (area, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
     let x = if mine { area.right() - pad - size.x } else { area.left() + pad };
     let rect = Rect::from_min_size(pos2(x, area.top()), size);
@@ -2679,7 +2736,14 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, look:
     if look.jump {
         ui.scroll_to_rect(rect, Some(Align::Center));
     }
+    let below = rect.top() + 9.0 + text.size().y;
     ui.painter().galley(rect.min + vec2(13.0, 9.0), text, p.ink);
+    if let Some((label, t)) = translated {
+        ui.painter().hline(rect.left() + 13.0..=rect.right() - 13.0, below + 6.0, Stroke::new(1.0, p.line));
+        let label_height = label.size().y;
+        ui.painter().galley(pos2(rect.left() + 13.0, below + 11.0), label, p.accent);
+        ui.painter().galley(pos2(rect.left() + 13.0, below + 13.0 + label_height), t, p.ink);
+    }
     let touch = finish(ui, p, touch, rect, &tf!("Détail du message : {}", "Message details: {}", "Details van het bericht: {}", m.text), true).on_hover_text(t!(
         "Voir par où il est passé",
         "See which way it came",
@@ -2732,9 +2796,38 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, look:
         }
         if !mine {
             ui.label(RichText::new(meta).size(11.5).color(p.muted));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            match look.offer {
+                translate::Offer::Translate => {
+                    let hint = t!("Traduire avec un service en ligne", "Translate with an online service", "Vertalen met een onlinedienst");
+                    if small_link(ui, p, t!("Traduire", "Translate", "Vertalen")).on_hover_text(hint).clicked() {
+                        act = Some(Act::Translate);
+                    }
+                }
+                translate::Offer::Busy => {
+                    ui.label(RichText::new(t!("Traduction…", "Translating…", "Bezig met vertalen…")).size(11.5).color(p.muted));
+                }
+                translate::Offer::None if look.translation.is_some() => {
+                    if small_link(ui, p, t!("Voir l'original seul", "Show the original only", "Alleen het origineel tonen")).clicked() {
+                        act = Some(Act::Original);
+                    }
+                }
+                translate::Offer::None => {}
+            }
         }
     });
     act
+}
+
+/// Petit lien dans la ligne sous une bulle, à la taille de l'heure.
+fn small_link(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
+    let response = ui.add(egui::Label::new(RichText::new(label).size(11.5).font(medium(11.5)).color(p.accent)).selectable(false).sense(Sense::click()));
+    if response.hovered() {
+        ui.painter().hline(response.rect.x_range(), response.rect.bottom(), Stroke::new(1.0, p.accent));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let rect = response.rect;
+    finish(ui, p, response, rect, label, true)
 }
 
 fn fact(ui: &mut Ui, p: &Palette, label: &str, value: &str) {

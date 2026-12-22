@@ -25,19 +25,25 @@ impl App {
         let obstacle = self.installer.as_ref().err().copied();
         let mut next = Next::Stay;
         let s = &self.store;
-        let before = Choices { ask: !s.no_quit_question, notify: !s.no_notifications, sound: !s.silent, resend: !s.no_auto_resend };
+        let before = Choices { ask: !s.no_quit_question, notify: !s.no_notifications, sound: !s.silent, resend: !s.no_auto_resend, translate: !s.no_translate, agreed: s.translate_agreed };
         let mut chosen = before;
+        let mut email = s.translate_email.clone();
         let height = ctx.content_rect().height() - 120.0;
         let modal = egui::Modal::new(egui::Id::unique("settings")).frame(frame).backdrop_color(egui::Color32::from_black_alpha(110)).show(ctx, |ui| {
             ui.set_width(width);
             // Une fenêtre basse fait défiler les réglages plutôt que de les couper.
-            ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-                next = body(ui, &p, &self.news.state, obstacle, &mut chosen);
+            ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                next = body(ui, &p, &self.news.state, obstacle, &mut chosen, &mut email);
             });
         });
+        if email != self.store.translate_email {
+            self.store.translate_email = email;
+            self.touch();
+        }
         if chosen != before {
             let s = &mut self.store;
             (s.no_quit_question, s.no_notifications, s.silent, s.no_auto_resend) = (!chosen.ask, !chosen.notify, !chosen.sound, !chosen.resend);
+            (s.no_translate, s.translate_agreed) = (!chosen.translate, chosen.agreed);
             if !chosen.resend {
                 self.retry.clear();
             }
@@ -61,9 +67,12 @@ struct Choices {
     notify: bool,
     sound: bool,
     resend: bool,
+    translate: bool,
+    /// Accord donné pour envoyer les messages à traduire.
+    agreed: bool,
 }
 
-fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, chosen: &mut Choices) -> Next {
+fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, chosen: &mut Choices, email: &mut String) -> Next {
     let mut next = Next::Stay;
     let heading = |ui: &mut Ui, text: &str| {
         ui.add_space(12.0);
@@ -119,6 +128,31 @@ fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, chosen: 
         ),
         p.muted,
     );
+
+    heading(ui, t!("Traduction", "Translation", "Vertaling"));
+    ui.checkbox(
+        &mut chosen.translate,
+        text(t!("Proposer « Traduire » sous les messages dans une autre langue", "Offer “Translate” under messages in another language", "‘Vertalen’ voorstellen onder berichten in een andere taal")),
+    );
+    say(ui, &super::translate::warning(), p.muted);
+    ui.add_enabled_ui(chosen.translate, |ui| {
+        ui.label(RichText::new(t!("Adresse e-mail, facultative", "Email address, optional", "E-mailadres, niet verplicht")).color(p.muted).size(13.0));
+        ui.add(TextEdit::singleline(email).hint_text(RichText::new("nom@exemple.be").color(p.muted)).margin(vec2(12.0, 8.0)).desired_width(f32::INFINITY));
+        say(
+            ui,
+            t!(
+                "Avec une adresse, MyMemory traduit jusqu'à 50 000 caractères par jour au lieu de 5 000. Elle lui est alors envoyée avec chaque traduction.",
+                "With an address, MyMemory translates up to 50,000 characters a day instead of 5,000. It is then sent to it with each translation.",
+                "Met een adres vertaalt MyMemory tot 50.000 tekens per dag in plaats van 5.000. Het wordt dan bij elke vertaling meegestuurd."
+            ),
+            p.muted,
+        );
+        if chosen.agreed
+            && button(ui, p, t!("Redemander avant la prochaine traduction", "Ask again before the next translation", "Opnieuw vragen voor de volgende vertaling"), Look::Link, true).clicked()
+        {
+            chosen.agreed = false;
+        }
+    });
 
     heading(ui, t!("Fermeture", "Quitting", "Afsluiten"));
     ui.checkbox(&mut chosen.ask, text(t!("Demander avant de quitter l'application", "Ask before quitting the app", "Vragen voordat de app afsluit")));

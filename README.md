@@ -16,6 +16,7 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 - Envoie et reçoit des messages privés et des messages de canal, avec leur état : en attente, passé, sans confirmation ou non envoyé.
 - Renvoie un message privé resté sans confirmation en cherchant un nouveau chemin : d'elle-même après 15 secondes, 1 minute puis 3 minutes, ou quand vous cliquez sur « Renvoyer ». Un clic sur « Annuler » arrête les essais automatiques.
 - Signale un message privé par une notification du système, avec un son, sauf pour une conversation en sourdine ou pour celle que vous avez sous les yeux. Les réglages permettent de couper le son ou les notifications.
+- Propose « Traduire » sous un message écrit dans une autre langue que celle de l'application. La langue est reconnue sur l'ordinateur, et rien n'est traduit sans votre clic. Avant la première traduction, l'application dit où part le texte et demande votre accord.
 - Retrouve un message en tapant quelques mots au-dessus des conversations, sans tenir compte des majuscules ni des accents, et l'enregistre au besoin dans un fichier texte, avec la date, l'heure et l'auteur de chaque message.
 - Montre par quels relais un message est passé.
 - Ouvre la fiche d'une personne en cliquant sur son nom, et celle d'un relais en cliquant sur une étape du parcours. Si son annonce a été entendue, la personne peut être ajoutée aux contacts d'ici.
@@ -86,7 +87,8 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
   - Windows : `%APPDATA%\Tchiniss Companion`
 - Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts, ainsi que le nom et la clé de vos canaux : qui la possède peut lire ces canaux. La clé privée du module n'y est pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
-- L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version, et télécharge celle-ci si elle est plus récente. Aucun message, contact ni position du module n'est envoyé.
+- L'application ne se connecte à internet que pour deux choses, plus la traduction si vous la demandez. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version, et télécharge celle-ci si elle est plus récente. Aucun message, contact ni position du module n'est envoyé.
+- Quand vous cliquez sur « Traduire », le texte de ce message est envoyé sur internet au service [MyMemory](https://mymemory.translated.net), avec l'adresse IP de votre ordinateur. Ni l'auteur, ni vos contacts, ni votre position ne sont envoyés. Sans adresse e-mail, le service traduit environ 5 000 caractères par jour. Avec une adresse indiquée dans les réglages, la limite passe à 50 000, et cette adresse est envoyée avec chaque traduction. L'accord se demande une fois par ordinateur, et ne vient jamais d'une sauvegarde. Les réglages permettent de ne plus proposer la traduction.
 - Une notification montre le nom de l'expéditeur et le début du message. Selon les réglages du système, elle peut rester visible sur l'écran verrouillé ou dans le centre de notifications. Elle se coupe dans les réglages de l'application, ou dans ceux du système.
 - La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
 - Le module ne joint sa position à ses annonces que si vous activez ce partage.
@@ -103,7 +105,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour Linux, il y en a deux : `tchiniss-companion-linux-…` est celui à télécharger, et `Tchiniss-Companion-Linux-…` sert seulement aux versions jusqu'à la 1.1.5 pour se mettre à jour seules. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.8` après `v1.1.7`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.8`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.9` après `v1.1.8`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.9`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
 
 Attention : une release publiée s'installe **sans rien demander** chez toutes les personnes qui ont l'application. Avant de remplacer l'ancienne version, l'application contrôle l'empreinte du fichier annoncée par GitHub et vérifie que la nouvelle démarre. Les fichiers ne portent pas de signature : la sécurité repose donc sur l'accès au compte GitHub. Pour retirer une version, supprimez sa release. Ceux qui l'ont déjà installée la gardent jusqu'à la suivante.
 
@@ -124,6 +126,7 @@ Attention : une release publiée s'installe **sans rien demander** chez toutes l
 | `src/logo.rs` | Logo de l'application, avec ou sans point rouge |
 | `src/notify.rs` | Notifications du système |
 | `src/tray.rs` | Icône près de l'horloge, sur macOS et Windows |
+| `src/translate.rs` | Langue d'un message et traduction par MyMemory |
 | `src/update.rs` | Recherche d'une nouvelle version sur GitHub |
 | `src/install.rs` | Téléchargement, contrôle et mise en place d'une nouvelle version |
 | `src/ui.rs`, `src/ui/` | Écrans |
