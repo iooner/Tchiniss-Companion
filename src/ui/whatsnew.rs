@@ -4,7 +4,7 @@ use super::*;
 use crate::update::rank;
 
 /// Version des dernières nouveautés. Une version qui ne change rien de visible garde celles d'avant.
-const ABOUT: &str = "1.1.5";
+const ABOUT: &str = "1.1.7";
 
 struct Note {
     /// Version qui l'a apportée : qui en saute une voit aussi ce qu'elle changeait.
@@ -17,48 +17,48 @@ struct Note {
 fn notes() -> [Note; 5] {
     [
         Note {
-            since: "1.1.5",
-            title: t!("Canaux", "Channels", "Kanalen"),
+            since: "1.1.7",
+            title: t!("Plusieurs à la fois", "Several at once", "Meerdere tegelijk"),
             text: t!(
-                "Ajoutez un canal avec son lien, sa clé ou l'image de son QR code, créez-en un, et partagez-le d'un clic. Votre module a aussi son QR code, sur sa page.",
-                "Add a channel with its link, its key or a picture of its QR code, create one, and share it in one click. Your module has its own QR code too, on its page.",
-                "Voeg een kanaal toe met de link, de sleutel of een afbeelding van de QR-code, maak er een, en deel het met één klik. Ook je module heeft een QR-code, op de eigen pagina."
+                "Collez une liste de liens pour ajouter plusieurs canaux ou contacts d'un coup. « Sélectionner », en haut des listes, en supprime plusieurs après une seule confirmation.",
+                "Paste a list of links to add several channels or contacts at once. “Select”, at the top of the lists, deletes several after a single confirmation.",
+                "Plak een lijst met links om meerdere kanalen of contacten tegelijk toe te voegen. Met ‘Selecteren’, bovenaan de lijsten, verwijder je er meerdere na één bevestiging."
             ),
         },
         Note {
-            since: "1.1.5",
-            title: t!("Favoris et sourdine", "Favourites and mute", "Favorieten en dempen"),
+            since: "1.1.7",
+            title: t!("Notifications", "Notifications", "Meldingen"),
             text: t!(
-                "Un clic droit sur une conversation la garde en haut de la liste, ou la fait taire : ni compteur, ni pastille.",
-                "Right-click a conversation to keep it at the top of the list, or to silence it: no counter, no badge.",
-                "Klik met de rechtermuisknop op een gesprek om het bovenaan te houden, of om het te dempen: geen teller, geen bolletje."
+                "Un message privé vous est signalé par le système, avec un son, sauf pour une conversation en sourdine. Les réglages permettent de le couper.",
+                "The system tells you about a private message, with a sound, except for a muted conversation. You can turn it off in the settings.",
+                "Het systeem meldt je een privébericht, met een geluid, behalve voor een gedempt gesprek. Je kunt dat uitzetten in de instellingen."
             ),
         },
         Note {
-            since: "1.1.5",
-            title: t!("Supprimer", "Delete", "Verwijderen"),
+            since: "1.1.7",
+            title: t!("Renvoi automatique", "Automatic resend", "Vanzelf opnieuw versturen"),
             text: t!(
-                "Retirez un canal ou un contact de votre module, après confirmation.",
-                "Remove a channel or a contact from your module, after confirming.",
-                "Verwijder een kanaal of een contact van je module, na bevestiging."
+                "Un message privé sans confirmation repart seul après 15 secondes, 1 minute puis 3 minutes. Un clic sur « Annuler » l'arrête.",
+                "A private message with no confirmation goes out again by itself after 15 seconds, 1 minute and then 3 minutes. One click on “Cancel” stops it.",
+                "Een privébericht zonder bevestiging vertrekt vanzelf opnieuw na 15 seconden, 1 minuut en dan 3 minuten. Eén klik op ‘Annuleren’ stopt het."
             ),
         },
         Note {
-            since: "1.1.5",
-            title: t!("Colonne ajustable", "Adjustable column", "Aanpasbare kolom"),
+            since: "1.1.7",
+            title: t!("Recherche et export", "Search and export", "Zoeken en exporteren"),
             text: t!(
-                "Tirez sur le bord de la liste des conversations pour l'élargir. Un double-clic la remet comme avant.",
-                "Drag the edge of the conversation list to widen it. A double-click puts it back.",
-                "Sleep aan de rand van de gesprekkenlijst om ze breder te maken. Dubbelklikken zet ze terug."
+                "Retrouvez un message en tapant quelques mots au-dessus des conversations. Le menu « ⋯ » d'une conversation l'enregistre dans un fichier texte.",
+                "Find a message by typing a few words above the conversations. A conversation's “⋯” menu saves it as a text file.",
+                "Vind een bericht terug door enkele woorden boven de gesprekken te typen. Het menu ‘⋯’ van een gesprek bewaart het in een tekstbestand."
             ),
         },
         Note {
-            since: "1.1.5",
-            title: t!("Avant de quitter", "Before quitting", "Voor het afsluiten"),
+            since: "1.1.7",
+            title: t!("Près de l'horloge", "Next to the clock", "Naast de klok"),
             text: t!(
-                "L'application demande confirmation avant de se fermer. Les canaux du module sont aussi dans la sauvegarde.",
-                "The app asks before it closes. Your module's channels are now in the backup too.",
-                "De app vraagt eerst of je wilt afsluiten. De kanalen van je module zitten nu ook in de back-up."
+                "L'icône de l'application, près de l'horloge, montre les messages non lus et rouvre la fenêtre. Un point rouge signale ce qui est arrivé pendant que la fenêtre était réduite.",
+                "The app's icon, next to the clock, shows unread messages and reopens the window. A red dot shows what arrived while the window was minimised.",
+                "Het pictogram van de app, naast de klok, toont ongelezen berichten en opent het venster opnieuw. Een rode stip toont wat er binnenkwam terwijl het venster geminimaliseerd was."
             ),
         },
     ]

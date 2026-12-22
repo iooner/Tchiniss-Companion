@@ -64,6 +64,7 @@ pub enum ConvAct {
     Share,
     Delete,
     Profile,
+    Export,
 }
 
 impl Joining {
@@ -159,7 +160,7 @@ impl App {
         self.live.as_ref()?.secrets.get(name).copied()
     }
 
-    fn channel_index(&self, name: &str) -> Option<u8> {
+    pub(super) fn channel_index(&self, name: &str) -> Option<u8> {
         self.live.as_ref()?.channels.iter().find(|c| c.1 == name).map(|c| c.0)
     }
 
@@ -184,6 +185,7 @@ impl App {
         let mut add = None;
         let mut open = None;
         let mut pick = false;
+        let mut several = false;
         let modal = egui::Modal::new(egui::Id::unique("join-channel")).frame(frame).backdrop_color(egui::Color32::from_black_alpha(110)).show(ctx, |ui| {
             ui.set_width(width);
             let waiting = joining.waiting.is_some();
@@ -209,9 +211,9 @@ impl App {
                 say(
                     ui,
                     t!(
-                        "Collez le lien ou la clé que l'on vous a donnés, ou choisissez l'image d'un QR code.",
-                        "Paste the link or key you were given, or choose a picture of a QR code.",
-                        "Plak de link of sleutel die je gekregen hebt, of kies een afbeelding van een QR-code."
+                        "Collez le lien ou la clé que l'on vous a donnés, ou choisissez l'image d'un QR code. Plusieurs liens collés d'un coup s'ajoutent ensemble.",
+                        "Paste the link or key you were given, or choose a picture of a QR code. Several links pasted at once are added together.",
+                        "Plak de link of sleutel die je gekregen hebt, of kies een afbeelding van een QR-code. Meerdere links tegelijk geplakt worden samen toegevoegd."
                     ),
                     p.muted,
                 );
@@ -228,6 +230,9 @@ impl App {
                 if field.changed() {
                     if let Some(card) = read_channel(&joining.text).ok().filter(|c| !c.name.is_empty()) {
                         joining.name = card.name;
+                    }
+                    if card::read_links(&joining.text).len() > 1 {
+                        several = true;
                     }
                 }
                 ui.add_space(6.0);
@@ -344,6 +349,10 @@ impl App {
                 close = button(ui, &p, t!("Annuler", "Cancel", "Annuleren"), Look::Link, true).clicked();
             });
         });
+        if several {
+            self.start_bulk_add(&joining.text);
+            return;
+        }
         if pick {
             joining.picture_problem = None;
             joining.picture = Some(self.pick_picture(ctx));
@@ -527,24 +536,35 @@ impl App {
             return;
         }
         self.deleting = None;
-        let (conv, text) = match &gone {
-            Gone::Channel { name, .. } => (channel_conv(name), tf!("Canal « {name} » supprimé.", "Channel “{name}” deleted.", "Kanaal ‘{name}’ verwijderd.")),
-            Gone::Contact { key, name } => (direct_conv(key), tf!("{name} a été retiré de vos contacts.", "{name} was removed from your contacts.", "{name} is uit je contacten verwijderd.")),
+        self.forget_gone(&gone);
+        self.say(match &gone {
+            Gone::Channel { name, .. } => tf!("Canal « {name} » supprimé.", "Channel “{name}” deleted.", "Kanaal ‘{name}’ verwijderd."),
+            Gone::Contact { name, .. } => tf!("{name} a été retiré de vos contacts.", "{name} was removed from your contacts.", "{name} is uit je contacten verwijderd."),
+        });
+    }
+
+    /// Efface la conversation d'un canal ou d'un contact que le module a retiré.
+    pub(super) fn forget_gone(&mut self, gone: &Gone) {
+        let conv = match gone {
+            Gone::Channel { name, .. } => channel_conv(name),
+            Gone::Contact { key, .. } => direct_conv(key),
         };
         if let Some(history) = self.history() {
             history.forget(&conv);
-            match &gone {
+            match gone {
                 Gone::Channel { secret, .. } => history.channels.remove(&hex(secret)),
                 Gone::Contact { key, .. } => history.contacts.remove(&hex(key)).map(|c| c.name),
             };
         }
         self.drafts.remove(&conv);
-        if self.pane == Pane::Chat(conv) || matches!(&gone, Gone::Contact { key, .. } if self.pane == Pane::Node(*key)) {
+        if let Some(selected) = &mut self.selecting {
+            selected.remove(&conv);
+        }
+        if self.pane == Pane::Chat(conv) || matches!(gone, Gone::Contact { key, .. } if self.pane == Pane::Node(*key)) {
             self.pane = Pane::Empty;
         }
         self.sheet.clear();
         self.touch();
-        self.say(text);
     }
 
     /// Demande confirmation avant de retirer une conversation du module.
@@ -585,6 +605,8 @@ impl App {
             item(ui, t!("Voir sa fiche", "View their page", "Pagina bekijken"), self.live.as_ref().and_then(|l| l.node_of(conv)).is_some(), ConvAct::Profile);
             item(ui, t!("Supprimer le contact…", "Delete the contact…", "Contact verwijderen…"), saved && self.online(), ConvAct::Delete);
         }
+        let written = history.is_some_and(|h| h.messages.iter().any(|m| m.conv == conv));
+        item(ui, t!("Exporter en fichier texte…", "Export as a text file…", "Exporteren als tekstbestand…"), written && self.exporting.is_none(), ConvAct::Export);
         act
     }
 
@@ -604,6 +626,7 @@ impl App {
                 }
             }
             ConvAct::Delete => self.ask_delete(conv),
+            ConvAct::Export => self.export(conv),
             ConvAct::Profile => {
                 if let Some(key) = self.live.as_ref().and_then(|l| l.node_of(conv)).map(|n| n.contact.key) {
                     self.see(sheet::Who::Key(key));
@@ -634,7 +657,7 @@ fn qr(ui: &mut Ui, text: &str, size: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Le code dessiné se relit, comme avec un téléphone.
@@ -658,7 +681,7 @@ mod tests {
         assert_eq!(read_channel(&link).map(|c| c.name), Ok("Rando & vélo".into()));
     }
 
-    fn wait(app: &mut App, ctx: &egui::Context, done: impl Fn(&App) -> bool) {
+    pub(crate) fn wait(app: &mut App, ctx: &egui::Context, done: impl Fn(&App) -> bool) {
         let limit = Instant::now() + Duration::from_secs(20);
         while !done(app) {
             assert!(Instant::now() < limit, "le module simulé n'a pas répondu");

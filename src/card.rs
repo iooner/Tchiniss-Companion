@@ -303,6 +303,33 @@ pub fn hashtag_secret(name: &str) -> [u8; 16] {
     digest.as_ref()[..16].try_into().expect("16 octets")
 }
 
+/// Un lien d'une liste collée d'un coup.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Contact(Card),
+    Channel(ChannelCard),
+}
+
+/// Chaque lien `meshcore://` d'un texte, dans l'ordre. Un lien illisible donne ce qui l'empêche d'être lu.
+pub fn read_links(text: &str) -> Vec<Result<Link, Problem>> {
+    // Même longueur en octets : les positions valent pour les deux.
+    let lower = text.to_ascii_lowercase();
+    let starts: Vec<usize> = lower.match_indices("meshcore://").map(|(at, _)| at).collect();
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| {
+            let piece = &text[start..end];
+            if piece.to_ascii_lowercase().contains("channel/add") {
+                read_channel(piece).map(Link::Channel)
+            } else {
+                read(piece).map(Link::Contact)
+            }
+        })
+        .collect()
+}
+
 impl Card {
     pub fn contact(&self, name: &str, kind: NodeKind, now: u32) -> Contact {
         Contact::by_hand(&self.key, kind, name, self.position, now)
@@ -319,6 +346,20 @@ mod tests {
 
     fn card(name: &str, kind: Option<NodeKind>) -> Result<Card, Problem> {
         Ok(Card { key: key_from(KEY).unwrap(), name: name.into(), kind, position: None })
+    }
+
+    #[test]
+    fn a_pasted_list_gives_each_link() {
+        let channel = channel_link("Rando vélo", &[0x11; 16]);
+        let list = format!("Contacts du club :\n- meshcore://contact/add?name=Jo&public_key={KEY}&type=1\n- {channel}\nMESHCORE://contact/add?name=Coupé&public_key=0123");
+        let links = read_links(&list);
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0], card("Jo", Some(NodeKind::Chat)).map(Link::Contact));
+        assert_eq!(links[1], Ok(Link::Channel(ChannelCard { name: "Rando vélo".into(), secret: [0x11; 16] })));
+        assert_eq!(links[2], Err(Problem::Short(60)));
+        // Collés sans rien entre eux, ils se lisent aussi.
+        assert_eq!(read_links(&format!("{channel}{channel}")).len(), 2);
+        assert!(read_links(KEY).is_empty(), "une clé seule n'est pas une liste de liens");
     }
 
     #[test]

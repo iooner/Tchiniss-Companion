@@ -80,6 +80,7 @@ impl App {
             Next::Close => {}
             Next::Open(key) => (self.tab, self.pane) = (Tab::Nodes, Pane::Node(key)),
             Next::Channel(text) => self.joining = Some(super::channels::Joining::new(super::channels::Way::Join, text)),
+            Next::Several(text) => self.start_bulk_add(&text),
             Next::Save(contact) => {
                 self.added = Some(contact.key);
                 self.send(Command::SaveContact(contact));
@@ -91,9 +92,9 @@ impl App {
         let p = self.p;
         ui.label(RichText::new(t!("Ajouter un contact", "Add a contact", "Een contact toevoegen")).font(bold(18.0)));
         let help = t!(
-            "Collez le lien MeshCore ou la clé publique que l'on vous a donnés. Un morceau du lien suffit s'il contient toute la clé.",
-            "Paste the MeshCore link or public key you were given. Part of the link is enough if it contains the whole key.",
-            "Plak de MeshCore-link of de publieke sleutel die je gekregen hebt. Een stuk van de link volstaat als de hele sleutel erin staat."
+            "Collez le lien MeshCore ou la clé publique que l'on vous a donnés. Un morceau du lien suffit s'il contient toute la clé. Plusieurs liens collés d'un coup s'ajoutent ensemble.",
+            "Paste the MeshCore link or public key you were given. Part of the link is enough if it contains the whole key. Several links pasted at once are added together.",
+            "Plak de MeshCore-link of de publieke sleutel die je gekregen hebt. Een stuk van de link volstaat als de hele sleutel erin staat. Meerdere links tegelijk geplakt worden samen toegevoegd."
         );
         ui.add(egui::Label::new(RichText::new(help).color(p.muted).size(13.5)).wrap());
         ui.add_space(8.0);
@@ -106,8 +107,13 @@ impl App {
         if std::mem::take(&mut adding.focus) {
             field.request_focus();
         }
+        let mut next = Next::Stay;
         if field.changed() {
-            adding.understand(self.live.as_ref());
+            if card::read_links(&adding.text).len() > 1 {
+                next = Next::Several(adding.text.clone());
+            } else {
+                adding.understand(self.live.as_ref());
+            }
         }
         let mut channel = false;
         if !adding.text.trim().is_empty() {
@@ -117,7 +123,6 @@ impl App {
             }
         }
         ui.add_space(8.0);
-        let mut next = Next::Stay;
         ui.horizontal(|ui| {
             if channel && button(ui, &p, t!("Ajouter ce canal", "Add this channel", "Dit kanaal toevoegen"), Look::Primary, true).clicked() {
                 next = Next::Channel(adding.text.clone());
@@ -234,6 +239,8 @@ enum Next {
     Open(Key),
     /// Un lien de canal collé ici : on passe à l'ajout d'un canal.
     Channel(String),
+    /// Plusieurs liens collés d'un coup : on passe à l'ajout groupé.
+    Several(String),
     Save(Contact),
 }
 

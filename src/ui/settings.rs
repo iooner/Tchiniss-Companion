@@ -24,13 +24,23 @@ impl App {
         let frame = egui::Frame::new().fill(p.bg).corner_radius(16.0).stroke(Stroke::new(1.0, p.line)).inner_margin(24.0);
         let obstacle = self.installer.as_ref().err().copied();
         let mut next = Next::Stay;
-        let mut ask = !self.store.no_quit_question;
+        let s = &self.store;
+        let before = Choices { ask: !s.no_quit_question, notify: !s.no_notifications, sound: !s.silent, resend: !s.no_auto_resend };
+        let mut chosen = before;
+        let height = ctx.content_rect().height() - 120.0;
         let modal = egui::Modal::new(egui::Id::unique("settings")).frame(frame).backdrop_color(egui::Color32::from_black_alpha(110)).show(ctx, |ui| {
             ui.set_width(width);
-            next = body(ui, &p, &self.news.state, obstacle, &mut ask);
+            // Une fenêtre basse fait défiler les réglages plutôt que de les couper.
+            ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                next = body(ui, &p, &self.news.state, obstacle, &mut chosen);
+            });
         });
-        if ask == self.store.no_quit_question {
-            self.store.no_quit_question = !ask;
+        if chosen != before {
+            let s = &mut self.store;
+            (s.no_quit_question, s.no_notifications, s.silent, s.no_auto_resend) = (!chosen.ask, !chosen.notify, !chosen.sound, !chosen.resend);
+            if !chosen.resend {
+                self.retry.clear();
+            }
             self.touch();
         }
         self.settings = matches!(next, Next::Stay | Next::Look) && !modal.should_close();
@@ -45,7 +55,15 @@ impl App {
     }
 }
 
-fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, ask: &mut bool) -> Next {
+#[derive(Clone, Copy, PartialEq)]
+struct Choices {
+    ask: bool,
+    notify: bool,
+    sound: bool,
+    resend: bool,
+}
+
+fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, chosen: &mut Choices) -> Next {
     let mut next = Next::Stay;
     let heading = |ui: &mut Ui, text: &str| {
         ui.add_space(12.0);
@@ -73,8 +91,37 @@ fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, ask: &mu
         next = Next::Backup;
     }
 
+    heading(ui, t!("Messages privés", "Private messages", "Privéberichten"));
+    let text = |label: &str| RichText::new(label.to_owned()).size(13.5);
+    ui.checkbox(&mut chosen.notify, text(t!("Me prévenir quand un message arrive", "Notify me when a message arrives", "Mij verwittigen als er een bericht binnenkomt")));
+    ui.add_enabled_ui(chosen.notify, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            ui.checkbox(&mut chosen.sound, text(t!("Avec un son", "With a sound", "Met een geluid")));
+        });
+    });
+    say(
+        ui,
+        t!(
+            "Jamais pour une conversation en sourdine, ni pour celle que vous avez sous les yeux.",
+            "Never for a muted conversation, nor for the one you are looking at.",
+            "Nooit voor een gedempt gesprek, en ook niet voor het gesprek dat je bekijkt."
+        ),
+        p.muted,
+    );
+    ui.checkbox(&mut chosen.resend, text(t!("Renvoyer seul un message resté sans confirmation", "Resend a message left unconfirmed by itself", "Een onbevestigd bericht vanzelf opnieuw versturen")));
+    say(
+        ui,
+        t!(
+            "Après 15 secondes, puis 1 minute, puis 3 minutes. Chaque message propose aussi d'annuler.",
+            "After 15 seconds, then 1 minute, then 3 minutes. Each message also lets you cancel.",
+            "Na 15 seconden, dan na 1 minuut, dan na 3 minuten. Bij elk bericht kun je dat ook annuleren."
+        ),
+        p.muted,
+    );
+
     heading(ui, t!("Fermeture", "Quitting", "Afsluiten"));
-    ui.checkbox(ask, RichText::new(t!("Demander avant de quitter l'application", "Ask before quitting the app", "Vragen voordat de app afsluit")).size(13.5));
+    ui.checkbox(&mut chosen.ask, text(t!("Demander avant de quitter l'application", "Ask before quitting the app", "Vragen voordat de app afsluit")));
 
     heading(ui, &format!("Version {}", crate::VERSION));
     let (text, color) = match state {

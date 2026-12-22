@@ -7,6 +7,10 @@
 - [ ] Renvoyer un message privé par un nouveau chemin
 - [ ] Mise à jour automatique sur un vrai Windows et un vrai Linux
 - [ ] Passage d'une 1.1.5 Linux à la 1.1.6 sur un vrai Linux : noms sans espace et liens aux anciennes places
+- [ ] Notifications et leur son sur un vrai macOS, Windows et Linux
+- [ ] Icône près de l'horloge sur macOS et Windows, et point rouge sur l'icône de la barre des tâches sous Windows et Linux
+- [ ] Ajouter et supprimer plusieurs canaux et contacts d'un coup
+- [ ] Point rouge sous Linux avec Wayland, qui ne laisse pas une application changer son icône de fenêtre
 
 ## Module et relais
 
@@ -21,20 +25,13 @@
 
 ## Messages
 
-- [ ] Supprimer plusieurs canaux ou contacts d'un coup, après une seule confirmation
-- [ ] Ajouter plusieurs canaux ou contacts d'un coup, par exemple en collant une liste de liens
-- [ ] Notifications de message privé, avec un son, en respectant la sourdine
-- [ ] Renvoi automatique d'un message non confirmé, après 15 secondes, 1 minute puis 3 minutes, avec un bouton pour l'annuler
 - [ ] Messages écrits pendant que le module est déconnecté, envoyés seuls à la reconnexion, même après un redémarrage de l'app
 - [ ] Garder les brouillons quand on change de conversation ou qu'on relance l'app
 - [ ] Repère « nouveaux messages » à l'endroit où on s'était arrêté
-- [ ] Recherche dans les messages
-- [ ] Exporter une conversation en fichier texte
 
 ## Application
 
 - [ ] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) quand plus personne n'a une version jusqu'à la 1.1.5
-- [ ] Logo près de l'horloge, sur Windows, macos et task bar linux
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
 - [ ] Signer les mises à jour avec une clé, si d'autres personnes publient un jour des versions
@@ -42,6 +39,13 @@
 
 # Fait
 
+- [x] Supprimer plusieurs canaux ou contacts d'un coup, après une seule confirmation
+- [x] Ajouter plusieurs canaux ou contacts d'un coup, en collant une liste de liens
+- [x] Notifications de message privé, avec un son, en respectant la sourdine
+- [x] Renvoi automatique d'un message non confirmé, après 15 secondes, 1 minute puis 3 minutes, avec un bouton pour l'annuler
+- [x] Recherche dans les messages
+- [x] Exporter une conversation en fichier texte
+- [x] Icône près de l'horloge sur macOS et Windows, et point rouge sur l'icône de la barre des tâches sous Windows et Linux
 - [x] Sous Linux, programme, dossier et données en `tchiniss-companion`, sans espace, avec migration des anciennes installations
 - [x] Ajouter un canal par son lien, sa clé ou l'image de son QR code, en créer un, et le partager
 - [x] Sauvegarder aussi les canaux du module

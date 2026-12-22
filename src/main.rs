@@ -10,16 +10,22 @@ mod geoloc;
 mod install;
 #[cfg(all(unix, any(not(target_os = "macos"), test)))]
 mod linux;
+mod logo;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod mac_about;
 mod map;
+#[cfg_attr(test, allow(dead_code))]
+mod notify;
 mod protocol;
 mod session;
 mod sim;
 mod store;
 mod theme;
 mod trace;
+#[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(test, allow(dead_code))]
+mod tray;
 mod ui;
 mod update;
 
@@ -158,7 +164,7 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_app_id(APP_ID)
-        .with_icon(icon())
+        .with_icon(logo::icon(false))
         .with_inner_size(options.size.unwrap_or(egui::vec2(980.0, 680.0)))
         .with_min_inner_size([720.0, 500.0]);
     if quiet {
@@ -207,25 +213,6 @@ fn probe() -> eframe::Result {
         }
     }
     Ok(())
-}
-
-/// Icône : le module et ses ondes.
-fn icon() -> egui::IconData {
-    const N: usize = 256;
-    let mut rgba = vec![0u8; N * N * 4];
-    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i % N) as f32 - 127.5, (i / N) as f32 - 127.5);
-        let d = x.hypot(y);
-        let corner = (x.abs() - 70.0).max(0.0).hypot((y.abs() - 70.0).max(0.0));
-        let inside = (51.0 - corner).clamp(0.0, 1.0);
-        let ring = |r: f32| (7.0 - (d - r).abs()).clamp(0.0, 1.0);
-        let mark = (22.0 - d).clamp(0.0, 1.0).max(ring(48.0) * 0.8).max(ring(80.0) * 0.45);
-        for (c, (back, front)) in [(13.0, 255.0), (107.0, 255.0), (78.0, 255.0)].into_iter().enumerate() {
-            px[c] = (back + (front - back) * mark) as u8;
-        }
-        px[3] = (255.0 * inside) as u8;
-    }
-    egui::IconData { rgba, width: N as u32, height: N as u32 }
 }
 
 /// Le programme lancé au départ, quand l'application s'est relancée depuis son dossier `.app`.

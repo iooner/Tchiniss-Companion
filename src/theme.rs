@@ -187,6 +187,7 @@ fn arc(painter: &Painter, center: Pos2, radius: f32, from: f32, to: f32, stroke:
     painter.add(Shape::line(points, stroke));
 }
 
+#[derive(Clone, Copy)]
 pub enum Glyph {
     Channel,
     Node(NodeKind),
@@ -300,6 +301,17 @@ impl Mark {
             Mark::Doubt => p.warn,
             Mark::Failed => p.bad,
         }
+    }
+}
+
+/// Case ronde d'une ligne que l'on peut cocher.
+pub fn check_box(painter: &Painter, p: &Palette, c: Pos2, on: bool) {
+    if on {
+        painter.circle_filled(c, 11.0, p.accent);
+        let pen = Stroke::new(2.0, p.on_accent);
+        painter.add(Shape::line(vec![c + vec2(-5.0, 0.3), c + vec2(-1.4, 3.9), c + vec2(5.2, -3.6)], pen));
+    } else {
+        painter.circle_stroke(c, 10.0, Stroke::new(1.6, p.muted));
     }
 }
 

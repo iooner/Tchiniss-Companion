@@ -14,20 +14,23 @@ Une application de bureau simple pour discuter sur un réseau [MeshCore](https:/
 
 - Trouve le module, demande son code PIN, puis se reconnecte seule.
 - Envoie et reçoit des messages privés et des messages de canal, avec leur état : en attente, passé, sans confirmation ou non envoyé.
-- Renvoie un message privé resté sans confirmation en cherchant un nouveau chemin.
+- Renvoie un message privé resté sans confirmation en cherchant un nouveau chemin : d'elle-même après 15 secondes, 1 minute puis 3 minutes, ou quand vous cliquez sur « Renvoyer ». Un clic sur « Annuler » arrête les essais automatiques.
+- Signale un message privé par une notification du système, avec un son, sauf pour une conversation en sourdine ou pour celle que vous avez sous les yeux. Les réglages permettent de couper le son ou les notifications.
+- Retrouve un message en tapant quelques mots au-dessus des conversations, sans tenir compte des majuscules ni des accents, et l'enregistre au besoin dans un fichier texte, avec la date, l'heure et l'auteur de chaque message.
 - Montre par quels relais un message est passé.
 - Ouvre la fiche d'une personne en cliquant sur son nom, et celle d'un relais en cliquant sur une étape du parcours. Si son annonce a été entendue, la personne peut être ajoutée aux contacts d'ici.
 - Affiche les relais captés en direct, sur une carte, et teste chaque liaison en **réception (RX)** et en **émission (TX)**.
 - Montre, sur la fiche complète d'un contact, les derniers relais par lesquels il est passé.
-- Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation.
+- Ajoute un contact à partir de son lien `meshcore://`, d'un morceau de ce lien ou de sa clé publique, après confirmation. Une liste de liens collée d'un coup ajoute plusieurs canaux et contacts ensemble, en montrant d'abord ceux qui sont déjà là.
 - Montre le QR code de votre module, pour qu'on vous ajoute depuis un téléphone, et celui de chaque contact.
 - Ajoute un canal avec son lien, sa clé ou l'image de son QR code, en crée un privé ou public par son nom, et le partage par QR code ou en copiant son lien.
-- Supprime un canal ou un contact du module, après confirmation. Un clic droit sur une conversation la met en favori, en tête de liste, ou en sourdine, sans compteur ni pastille.
+- Supprime un canal ou un contact du module, après confirmation. « Sélectionner », en haut des listes, en supprime plusieurs après une seule confirmation. Un clic droit sur une conversation la met en favori, en tête de liste, ou en sourdine, sans compteur ni pastille.
 - Demande confirmation avant de quitter, sauf si vous l'avez désactivé. La colonne des conversations s'élargit en tirant sur son bord.
 - Règle le nom, le code PIN et la position du module. Sur macOS, propose au lancement de mettre cette position à jour.
 - Sauvegarde les conversations, les contacts, les canaux et les réglages dans un fichier, et les restaure sans rien effacer, y compris sur un autre ordinateur. Les contacts et les canaux peuvent aussi être remis dans un module remplacé ou réinitialisé.
 - Se met à jour seule : une nouvelle version se télécharge en arrière-plan, s'installe quand vous quittez l'application, puis montre ce qui a changé.
 - Affiche le nombre de messages non lus dans le titre de la fenêtre et, sur macOS, sur l'icône du Dock.
+- Place son icône près de l'horloge, sur macOS et Windows : elle montre les messages non lus et rouvre la fenêtre. Sous Windows et Linux, un point rouge apparaît sur l'icône de la barre des tâches quand un message arrive pendant que la fenêtre est réduite ou derrière une autre.
 - Met l'horloge du module à l'heure, à chaque connexion ou sur demande.
 - Parle français, néerlandais et anglais.
 - Propose un mode démo, « Essayer sans module », qui ne demande aucun matériel.
@@ -84,6 +87,7 @@ Au premier lancement, macOS demande l'accès au Bluetooth. Un module ne parle qu
 - Une sauvegarde est un fichier **en clair** lui aussi : qui l'ouvre peut lire vos messages. Elle contient aussi le nom, la clé publique et la position connue de vos contacts, ainsi que le nom et la clé de vos canaux : qui la possède peut lire ces canaux. La clé privée du module n'y est pas.
 - Les annonces entendues (nom, clé publique, position que chacun diffuse et relais traversés) sont gardées 30 jours sur l'ordinateur.
 - L'application ne se connecte à internet que pour deux choses. Elle charge le fond de carte auprès d'OpenStreetMap, qui voit donc la zone affichée, et garde ces images 30 jours. Au lancement, puis toutes les 12 heures et quand vous le demandez, elle interroge aussi GitHub pour connaître le numéro de la dernière version, et télécharge celle-ci si elle est plus récente. Aucun message, contact ni position du module n'est envoyé.
+- Une notification montre le nom de l'expéditeur et le début du message. Selon les réglages du système, elle peut rester visible sur l'écran verrouillé ou dans le centre de notifications. Elle se coupe dans les réglages de l'application, ou dans ceux du système.
 - La position de l'ordinateur n'est lue que si vous cliquez sur le bouton prévu, y compris quand l'application le propose au lancement. Elle n'est envoyée au module que si vous l'enregistrez.
 - Le module ne joint sa position à ses annonces que si vous activez ce partage.
 
@@ -99,7 +103,7 @@ cargo fmt --check
 
 Sur GitHub, créez une release dont le nom d'étiquette ressemble à `v1.0.0`, puis publiez-la. Pour un essai, utilisez `v1.0.0-test` et cochez « Set as a pre-release ». Les fichiers macOS, Windows et Linux sont construits et ajoutés tout seuls, avec ce numéro de version. Pour Linux, il y en a deux : `tchiniss-companion-linux-…` est celui à télécharger, et `Tchiniss-Companion-Linux-…` sert seulement aux versions jusqu'à la 1.1.5 pour se mettre à jour seules. Pour construire sans rien publier : onglet Actions, « Version à télécharger », « Run workflow ».
 
-L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.6` après `v1.1.5`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.6`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
+L'application signale une release à ceux qui ont un numéro **plus petit** : pour chaque nouvelle version, augmentez-le, par exemple `v1.1.8` après `v1.1.7`. Inscrivez-le aussi dans le code avant le commit, avec `bash packaging/version.sh v1.1.8`, et décrivez ce qui change dans `src/ui/whatsnew.rs` : la fenêtre « Quoi de neuf » s'ouvre une fois après la mise à jour. La mise à jour part une fois les fichiers joints. Les « pre-release » ne sont jamais proposées.
 
 Attention : une release publiée s'installe **sans rien demander** chez toutes les personnes qui ont l'application. Avant de remplacer l'ancienne version, l'application contrôle l'empreinte du fichier annoncée par GitHub et vérifie que la nouvelle démarre. Les fichiers ne portent pas de signature : la sécurité repose donc sur l'accès au compte GitHub. Pour retirer une version, supprimez sa release. Ceux qui l'ont déjà installée la gardent jusqu'à la suivante.
 
@@ -117,6 +121,9 @@ Attention : une release publiée s'installe **sans rien demander** chez toutes l
 | `src/map.rs` | Fond de carte |
 | `src/store.rs` | Enregistrement des conversations |
 | `src/backup.rs` | Fichier de sauvegarde |
+| `src/logo.rs` | Logo de l'application, avec ou sans point rouge |
+| `src/notify.rs` | Notifications du système |
+| `src/tray.rs` | Icône près de l'horloge, sur macOS et Windows |
 | `src/update.rs` | Recherche d'une nouvelle version sur GitHub |
 | `src/install.rs` | Téléchargement, contrôle et mise en place d'une nouvelle version |
 | `src/ui.rs`, `src/ui/` | Écrans |

@@ -37,7 +37,7 @@ pub enum Put {
 }
 
 impl Put {
-    fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         match self.clone() {
             Put::Contact(contact) => Command::SaveContact(contact),
             Put::Channel { index, name, secret } => Command::SetChannel { index, name, secret },

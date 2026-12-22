@@ -1,6 +1,6 @@
 [package]
 name = "tchiniss-companion"
-version = "1.1.6"
+version = "1.1.7"
 edition = "2021"
 rust-version = "1.96"
 publish = false
@@ -27,6 +27,7 @@ sys-locale = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Fenêtre du système pour choisir un fichier.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+notify-rust = { version = "4.19.1", default-features = false, features = ["d"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }
@@ -35,6 +36,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = "0.28.0"
 
 [profile.dev]
 opt-level = 1

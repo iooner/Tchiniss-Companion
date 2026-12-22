@@ -325,6 +325,15 @@ pub struct Store {
     /// Ne plus demander confirmation avant de quitter.
     #[serde(default)]
     pub no_quit_question: bool,
+    /// Pas de notification du système pour les messages privés.
+    #[serde(default)]
+    pub no_notifications: bool,
+    /// Notifications sans son.
+    #[serde(default)]
+    pub silent: bool,
+    /// Ne pas renvoyer seul un message privé resté sans confirmation.
+    #[serde(default)]
+    pub no_auto_resend: bool,
     /// Largeur choisie pour la colonne des conversations, en points.
     #[serde(default)]
     pub side: Option<f32>,
@@ -523,6 +532,9 @@ impl Store {
         }
         self.no_place_offer |= other.no_place_offer;
         self.no_quit_question |= other.no_quit_question;
+        self.no_notifications |= other.no_notifications;
+        self.silent |= other.silent;
+        self.no_auto_resend |= other.no_auto_resend;
         self.side = self.side.or(other.side);
         added
     }

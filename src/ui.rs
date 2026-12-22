@@ -2,13 +2,17 @@
 
 pub mod about;
 mod add;
+mod alert;
 mod backup;
+mod bulk;
 mod channels;
 mod detail;
+mod find;
 mod links;
 mod place;
 mod prefs;
 pub mod quit;
+mod retry;
 mod settings;
 mod sheet;
 mod update;
@@ -207,6 +211,28 @@ pub struct App {
     watched: bool,
     /// Nombre de messages non lus affiché dans le titre de la fenêtre et sur l'icône du Dock.
     title_unread: u32,
+    /// Des messages sont arrivés pendant que la fenêtre n'était pas regardée : un point rouge le signale sur l'icône.
+    unseen: bool,
+    /// L'icône de la fenêtre porte en ce moment le point rouge.
+    dotted: bool,
+    /// Dernière notification de chaque conversation, pour ne pas en montrer une par message.
+    notified: HashMap<Conv, Instant>,
+    #[cfg(any(target_os = "macos", windows))]
+    tray: Option<crate::tray::Tray>,
+    #[cfg(any(target_os = "macos", windows))]
+    tray_tried: bool,
+    /// Messages privés qui seront renvoyés seuls s'ils restent sans confirmation.
+    retry: HashMap<u64, retry::Retry>,
+    /// Texte cherché dans les messages.
+    msg_search: String,
+    /// Message trouvé à amener sous les yeux, puis à faire ressortir un instant.
+    jump: Option<u64>,
+    flash: Option<(u64, Instant)>,
+    /// Conversations cochées pour être supprimées ensemble.
+    selecting: Option<std::collections::BTreeSet<Conv>>,
+    bulk: Option<bulk::Bulk>,
+    /// Fichier texte d'une conversation, en cours d'enregistrement.
+    exporting: Option<mpsc::Receiver<Result<String, ()>>>,
     /// L'apparence vient d'être reprise d'une sauvegarde.
     new_shade: bool,
 
@@ -313,6 +339,20 @@ impl App {
             whats_new,
             watched: true,
             title_unread: 0,
+            unseen: false,
+            dotted: false,
+            notified: HashMap::new(),
+            #[cfg(any(target_os = "macos", windows))]
+            tray: None,
+            #[cfg(any(target_os = "macos", windows))]
+            tray_tried: false,
+            retry: HashMap::new(),
+            msg_search: String::new(),
+            jump: None,
+            flash: None,
+            selecting: None,
+            bulk: None,
+            exporting: None,
             new_shade: false,
             program: crate::origin().and_then(|exe| built_at(&exe).map(|t| (exe, t))).filter(|_| !private),
             outdated: false,
@@ -446,6 +486,7 @@ impl App {
                 self.live = None;
                 (self.detail, self.adding, self.added) = (None, None, None);
                 (self.joining, self.sharing, self.deleting) = (None, None, None);
+                (self.selecting, self.bulk) = (None, None);
                 self.sheet.clear();
                 self.offer_place = false;
                 self.phase = Phase::Idle;
@@ -454,6 +495,7 @@ impl App {
             }
             Event::Notice(text) => {
                 self.refill_stopped(&text);
+                self.bulk_stopped(&text);
                 if let Some(deleting) = &mut self.deleting {
                     deleting.waiting = false;
                 }
@@ -518,6 +560,7 @@ impl App {
                         self.remember_contacts();
                     }
                     self.refill_next(&contact.key);
+                    self.bulk_done(|job| matches!(job, bulk::Job::Put(backup::Put::Contact(c)) if c.key == contact.key));
                 }
             }
             Event::Me(me) => {
@@ -529,6 +572,7 @@ impl App {
                 self.remember_channels();
                 self.channel_added(index, &name);
                 self.refill_channel(index);
+                self.bulk_done(|job| matches!(job, bulk::Job::Put(backup::Put::Channel { index: i, .. }) if *i == index));
             }
             Event::ChannelRemoved(index) => {
                 let gone = self.live.as_mut().and_then(|live| {
@@ -540,12 +584,17 @@ impl App {
                 if let Some(gone) = gone {
                     self.deleted(gone);
                 }
+                self.bulk_done(|job| matches!(job, bulk::Job::Gone(channels::Gone::Channel { index: i, .. }) if *i == index));
             }
-            Event::ChannelRefused(index) => self.channel_refused(index),
+            Event::ChannelRefused(index) => {
+                self.channel_refused(index);
+                self.bulk_stopped(t!("Le module a refusé ce canal.", "The module refused this channel.", "De module heeft dit kanaal geweigerd."));
+            }
             Event::ContactRemoved(key) => {
                 let name = self.live.as_ref().and_then(|l| l.node(&key)).map(|n| n.contact.name.clone()).unwrap_or_default();
                 self.on_module_event(Event::ContactRemoved(key));
                 self.deleted(channels::Gone::Contact { key, name });
+                self.bulk_done(|job| matches!(job, bulk::Job::Gone(channels::Gone::Contact { key: k, .. }) if *k == key));
             }
             other => self.on_module_event(other),
         }
@@ -677,10 +726,15 @@ impl App {
         self.trace = trace;
         let Some(history) = self.history() else { return };
         if added {
-            if !open && !history.muted.contains(&conv) {
-                *history.unread.entry(conv).or_default() += 1;
+            let quiet = open || history.muted.contains(&conv);
+            if !quiet {
+                *history.unread.entry(conv.clone()).or_default() += 1;
             }
+            let last = history.messages.last().map(|m| (m.author.clone(), m.text.clone()));
             self.touch();
+            if let (false, Some((author, text))) = (quiet, last) {
+                self.alert(&conv, author.as_deref(), &text);
+            }
         }
     }
 
@@ -741,6 +795,9 @@ impl App {
         let id = history.next_id();
         history.messages.push(Message { id, conv: conv.to_owned(), status: Status::Sending, author: None, text: text.to_owned(), at: now(), seen: now() as i64, ..Default::default() });
         self.touch();
+        if conv.starts_with('@') {
+            self.watch_delivery(id);
+        }
         self.transmit(id);
     }
 
@@ -1015,11 +1072,18 @@ impl App {
             return;
         };
         let convs = self.conv_order(live, history);
-
-        let (mut open, mut act, mut join) = (None, None, false);
-        if add_row(ui, &p, t!("Ajouter un canal", "Add a channel", "Een kanaal toevoegen")) {
-            join = true;
+        self.message_search(ui);
+        if !self.msg_search.trim().is_empty() {
+            self.found_messages(ui);
+            return;
         }
+        let (mut open, mut act, mut join, mut toggle) = (None, None, false, None);
+        match self.list_head(ui, t!("Ajouter un canal", "Add a channel", "Een kanaal toevoegen")) {
+            Head::Add => join = true,
+            Head::Other(head) => self.head_act(head),
+            Head::None => {}
+        }
+        let (Some(live), Some(history)) = (&self.live, self.history_ref()) else { return };
         ScrollArea::vertical().id_salt("convs").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if convs.is_empty() {
@@ -1040,17 +1104,28 @@ impl App {
                 let when = last.map(|m| short_time(m.seen.min(shown_at(m)))).unwrap_or_default();
                 let selected = self.pane == Pane::Chat(conv.clone());
                 let (pinned, muted) = (history.pinned.contains(conv), history.muted.contains(conv));
-                let response = row(ui, &p, Row { glyph, name: &name, line: &preview, when: &when, badge: if muted { 0 } else { unread }, selected, faded: false, pinned, muted });
-                if response.clicked() {
-                    open = Some(conv.clone());
-                }
-                response.context_menu(|ui| {
-                    if let Some(chosen) = self.conv_menu(ui, conv) {
-                        act = Some((conv.clone(), chosen));
+                let check = self.selecting.as_ref().map(|chosen| self.deletable(conv).then(|| chosen.contains(conv)));
+                let faded = check == Some(None);
+                let response = row(ui, &p, Row { glyph, name: &name, line: &preview, when: &when, badge: if muted { 0 } else { unread }, selected, faded, pinned, muted, check: check.flatten() });
+                match check {
+                    Some(Some(_)) if response.clicked() => toggle = Some(conv.clone()),
+                    Some(_) => {}
+                    None => {
+                        if response.clicked() {
+                            open = Some(conv.clone());
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(chosen) = self.conv_menu(ui, conv) {
+                                act = Some((conv.clone(), chosen));
+                            }
+                        });
                     }
-                });
+                }
             }
         });
+        if let Some(conv) = toggle {
+            self.toggle_selected(conv);
+        }
         if let Some(conv) = open {
             self.open_chat(conv);
         }
@@ -1124,9 +1199,12 @@ impl App {
             });
         });
         let mut add = None;
-        if add_row(ui, &p, t!("Ajouter un contact", "Add a contact", "Een contact toevoegen")) {
-            add = Some(String::new());
+        match self.list_head(ui, t!("Ajouter un contact", "Add a contact", "Een contact toevoegen")) {
+            Head::Add => add = Some(String::new()),
+            Head::Other(head) => self.head_act(head),
+            Head::None => {}
         }
+        let Some(live) = &self.live else { return };
 
         let mut wanted = self.search.trim().to_lowercase();
         // Un lien collé dans la recherche désigne un contact précis.
@@ -1142,7 +1220,7 @@ impl App {
             .collect();
         list.sort_by_key(|n| std::cmp::Reverse(heard_at(&n.contact).unwrap_or(0)));
 
-        let mut open = None;
+        let (mut open, mut toggle) = (None, None);
         ScrollArea::vertical().id_salt("nodes").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if list.is_empty() && pasted.is_some() {
@@ -1186,12 +1264,21 @@ impl App {
                 let when = heard.map(ago_short).unwrap_or_default();
                 let selected = self.pane == Pane::Node(c.key);
                 let name = if c.name.is_empty() { t!("Sans nom", "No name", "Geen naam") } else { &c.name };
-                if row(ui, &p, Row { glyph: Glyph::Node(c.kind), name, line: &line, when: &when, badge: 0, selected, faded: !node.saved, pinned: false, muted: false }).clicked() {
-                    open = Some(c.key);
+                let conv = direct_conv(&c.key);
+                let check = self.selecting.as_ref().map(|chosen| node.saved.then(|| chosen.contains(&conv)));
+                let row = row(ui, &p, Row { glyph: Glyph::Node(c.kind), name, line: &line, when: &when, badge: 0, selected, faded: !node.saved, pinned: false, muted: false, check: check.flatten() });
+                match check {
+                    Some(Some(_)) if row.clicked() => toggle = Some(conv),
+                    Some(_) => {}
+                    None if row.clicked() => open = Some(c.key),
+                    None => {}
                 }
             }
             ui.add_space(12.0);
         });
+        if let Some(conv) = toggle {
+            self.toggle_selected(conv);
+        }
         if let Some(key) = open {
             self.pane = Pane::Node(key);
         }
@@ -1381,8 +1468,11 @@ impl App {
 
         // Messages
         let middle = Rect::from_min_max(pos2(area.left(), head.bottom() + 1.0), pos2(area.right(), foot.top()));
-        let (mut resend, mut detail, mut person) = (None, None, None);
+        let (mut resend, mut detail, mut person, mut cancel) = (None, None, None, None);
         let online = self.online();
+        let waits: HashMap<u64, u64> = self.retry.keys().filter_map(|id| Some((*id, self.retry_in(*id)?))).collect();
+        let flash = self.flash.filter(|(_, at)| at.elapsed() < Duration::from_secs(3)).map(|(id, _)| id);
+        let mut jump = self.jump.take();
         ui.scope_builder(UiBuilder::new().max_rect(middle), |ui| {
             ui.set_clip_rect(middle);
             ScrollArea::vertical().id_salt(("chat", conv)).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -1394,10 +1484,15 @@ impl App {
                     ui.vertical_centered(|ui| ui.label(RichText::new(t!("Aucun message pour l'instant.", "No messages yet.", "Nog geen berichten.")).color(p.muted)));
                 }
                 for m in messages {
-                    match bubble(ui, &p, m, before, online) {
+                    let look = Look2 { online, wait: waits.get(&m.id).copied(), flash: flash == Some(m.id), jump: jump == Some(m.id) };
+                    if look.jump {
+                        jump = None;
+                    }
+                    match bubble(ui, &p, m, before, look) {
                         Some(Act::Resend) => resend = Some(m.id),
                         Some(Act::Detail) => detail = Some(m.id),
                         Some(Act::Person) => person = m.author.clone(),
+                        Some(Act::Cancel) => cancel = Some(m.id),
                         None => {}
                     }
                     before = Some(m);
@@ -1411,23 +1506,18 @@ impl App {
         if let Some(name) = person {
             self.see(sheet::Who::Name(name));
         }
+        if flash.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some(id) = cancel {
+            self.cancel_retry(id);
+        }
         if let Some(id) = resend {
-            // Le chemin connu n'a pas abouti : on l'oublie, pour que le message cherche une autre route.
-            let lost =
-                self.history_ref().and_then(|h| h.messages.iter().find(|m| m.id == id)).filter(|m| m.status == Status::Unconfirmed && matches!(m.via, Some(Via::Path(_)))).map(|m| m.conv.clone());
-            let node = lost.and_then(|conv| self.live.as_mut()?.nodes.iter_mut().find(|n| conv == direct_conv(&n.contact.key)));
-            if let Some(node) = node {
-                node.contact = node.contact.clone().without_route();
-                let key = node.contact.key;
-                self.send(Command::ForgetPath(key));
+            // Renvoyé à la main : les essais automatiques repartent de zéro.
+            if conv.starts_with('@') {
+                self.watch_delivery(id);
             }
-            // Même horodatage, essai suivant : le destinataire ne verra pas de doublon.
-            self.update_message(id, |m| {
-                m.status = Status::Sending;
-                m.attempt = m.attempt.wrapping_add(1);
-                m.packet = None;
-            });
-            self.transmit(id);
+            self.resend(id);
         }
     }
 
@@ -1892,7 +1982,42 @@ impl App {
                 self.pane = Pane::Map;
                 self.placing = true;
             }
-            "status" => {
+            "search" | "search-open" => {
+                self.msg_search = "citadelle".into();
+                if view == "search-open" {
+                    let found = self.history_ref().and_then(|h| find::matching(h, "citadelle").first().map(|m| (m.conv.clone(), m.id)));
+                    let Some((conv, id)) = found else { return };
+                    self.open_chat(conv);
+                    // Le temps de la capture, le message reste mis en avant.
+                    (self.jump, self.flash) = (Some(id), Some((id, Instant::now() + Duration::from_secs(60))));
+                }
+            }
+            "select" => {
+                let pierre = direct_conv(&crate::sim::key_of("Pierre"));
+                let other = self.live.as_ref().and_then(|l| l.channels.iter().find(|c| c.1 != "Public")).map(|c| channel_conv(&c.1));
+                self.selecting = Some([Some(pierre), other].into_iter().flatten().collect());
+            }
+            "bulk-add" => {
+                self.tab = Tab::Nodes;
+                // Clés et canal inventés pour l'exemple.
+                let list = [
+                    crate::card::contact_link("Jo", &crate::sim::key_of("Jo"), NodeKind::Chat),
+                    crate::card::contact_link("Pierre", &crate::sim::key_of("Pierre"), NodeKind::Chat),
+                    crate::card::channel_link(t!("Famille", "Family", "Familie"), &[0x5a; 16]),
+                    crate::card::contact_link(t!("Relais du Thier", "Thier repeater", "Repeater Thier"), &crate::sim::key_of("Thier"), NodeKind::Repeater),
+                    "meshcore://contact/add?name=Lou&public_key=0123456789".into(),
+                ]
+                .join("\n");
+                self.start_bulk_add(&list);
+            }
+            "bulk-delete" => {
+                let pierre = direct_conv(&crate::sim::key_of("Pierre"));
+                let others: Vec<Conv> = self.live.as_ref().map(|l| l.channels.iter().filter(|c| c.1 != "Public").map(|c| channel_conv(&c.1)).collect()).unwrap_or_default();
+                let chosen: Vec<Conv> = others.into_iter().chain([pierre]).collect();
+                self.selecting = Some(chosen.iter().cloned().collect());
+                self.start_bulk_delete(&chosen);
+            }
+            "status" | "retry" => {
                 let conv = direct_conv(&crate::sim::key_of("Pierre"));
                 let t = now();
                 if let Some(h) = self.history() {
@@ -1908,6 +2033,12 @@ impl App {
                         h.messages.push(Message { id, conv: conv.clone(), status, text: text.into(), at: t, seen: t as i64, ..Default::default() });
                     }
                     h.receive(conv.clone(), None, t!("Je te reçois maintenant.", "I can hear you now.", "Nu hoor ik je.").into(), t, t as i64, Some(1), None);
+                }
+                if view == "retry" {
+                    let doubt = self.history_ref().and_then(|h| h.messages.iter().find(|m| m.conv == conv && m.status == Status::Unconfirmed)).map(|m| m.id);
+                    if let Some(id) = doubt {
+                        self.retry.insert(id, retry::Retry { due: Some(Instant::now() + Duration::from_secs(52)), done: 1 });
+                    }
                 }
                 self.open_chat(conv);
             }
@@ -2157,6 +2288,9 @@ impl App {
         if let Some(next) = self.awaiting.iter().map(|(_, at)| *at).min() {
             ctx.request_repaint_after(next.saturating_duration_since(due));
         }
+        self.retry_due(ctx);
+        self.show_activity(ctx);
+        self.exported();
         if let Some(since) = self.unsaved_since {
             if since.elapsed() > Duration::from_secs(1) {
                 self.save();
@@ -2209,6 +2343,7 @@ impl App {
         self.join_window(&ui.ctx().clone());
         self.share_window(&ui.ctx().clone());
         self.delete_window(&ui.ctx().clone());
+        self.bulk_window(&ui.ctx().clone());
         self.backup_window(&ui.ctx().clone());
         self.settings_window(&ui.ctx().clone());
         self.whats_new_window(&ui.ctx().clone());
@@ -2262,6 +2397,8 @@ struct Row<'a> {
     faded: bool,
     pinned: bool,
     muted: bool,
+    /// En sélection : cochée ou non. `None` hors sélection, ou pour une ligne qui ne peut pas être choisie.
+    check: Option<bool>,
 }
 
 fn row(ui: &mut Ui, p: &Palette, r: Row) -> egui::Response {
@@ -2282,7 +2419,11 @@ fn row(ui: &mut Ui, p: &Palette, r: Row) -> egui::Response {
     if r.selected || response.hovered() {
         ui.painter().rect_filled(plate, 10.0, if r.selected { p.tint } else { p.hover });
     }
-    avatar(ui.painter(), p, pos2(rect.left() + 36.0, rect.center().y), 18.0, r.glyph, r.selected);
+    let spot = pos2(rect.left() + 36.0, rect.center().y);
+    match r.check {
+        Some(on) => theme::check_box(ui.painter(), p, spot, on),
+        None => avatar(ui.painter(), p, spot, 18.0, r.glyph, r.selected),
+    }
     let top = rect.center().y - (name.size().y + line.size().y + 2.0) / 2.0;
     let name_height = name.size().y;
     ui.painter().galley(pos2(rect.left() + left, top), name, p.ink);
@@ -2305,12 +2446,104 @@ fn row(ui: &mut Ui, p: &Palette, r: Row) -> egui::Response {
         ui.painter().rect_filled(spot, 10.0, p.accent);
         ui.painter().galley(spot.center() - count.size() / 2.0, count, p.on_accent);
     }
-    finish(ui, p, response, plate, r.name, true)
+    let response = finish(ui, p, response, plate, r.name, true);
+    if let Some(on) = r.check {
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, r.name));
+    }
+    response
+}
+
+/// Ce que l'on a choisi en tête de liste.
+enum Head {
+    None,
+    Add,
+    Other(HeadAct),
+}
+
+enum HeadAct {
+    Select,
+    Delete,
+    Cancel,
+}
+
+impl App {
+    /// En tête de liste : « + Ajouter » et « Sélectionner », ou, pendant une sélection, ce qu'on peut en faire.
+    fn list_head(&self, ui: &mut Ui, label: &str) -> Head {
+        let p = self.p;
+        let (rect, _) = ui.allocate_exact_size(vec2(side(), 34.0), Sense::hover());
+        // Un lien à droite, avec sa couleur.
+        let link = |ui: &mut Ui, right: f32, text: &str, color: egui::Color32, enabled: bool| -> (bool, f32) {
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), medium(12.5), if enabled { color } else { p.muted.gamma_multiply(0.6) });
+            let spot = Rect::from_min_size(pos2(right - galley.size().x - 16.0, rect.top() + 4.0), vec2(galley.size().x + 16.0, 26.0));
+            let response = ui.interact(spot, ui.scope_id().with(("head", text)), if enabled { Sense::click() } else { Sense::hover() });
+            if response.hovered() && enabled {
+                ui.painter().rect_filled(spot, 8.0, p.hover);
+            }
+            ui.painter().galley(spot.center() - galley.size() / 2.0, galley, color);
+            (finish(ui, &p, response, spot, text, enabled).clicked(), spot.left())
+        };
+        match &self.selecting {
+            None => {
+                let (select, left) = link(ui, rect.right() - 12.0, t!("Sélectionner", "Select", "Selecteren"), p.muted, true);
+                let mut row = ui.new_child(UiBuilder::new().max_rect(rect.with_max_x(left)));
+                if add_row(&mut row, &p, label) {
+                    return Head::Add;
+                }
+                if select {
+                    return Head::Other(HeadAct::Select);
+                }
+            }
+            Some(chosen) => {
+                let (cancel, left) = link(ui, rect.right() - 12.0, t!("Annuler", "Cancel", "Annuleren"), p.accent, true);
+                let (delete, left) = link(ui, left - 2.0, t!("Supprimer", "Delete", "Verwijderen"), p.bad, !chosen.is_empty() && self.online());
+                let count = match chosen.len() {
+                    0 => t!("Cochez", "Tick", "Vink aan").to_owned(),
+                    n => tf!("{n} choisis", "{n} chosen", "{n} gekozen"),
+                };
+                let text = ui.painter().layout(count, medium(13.0), p.ink, left - rect.left() - 28.0);
+                ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - text.size().y / 2.0), text, p.ink);
+                if cancel {
+                    return Head::Other(HeadAct::Cancel);
+                }
+                if delete {
+                    return Head::Other(HeadAct::Delete);
+                }
+            }
+        }
+        Head::None
+    }
+
+    fn head_act(&mut self, act: HeadAct) {
+        match act {
+            HeadAct::Select => self.selecting = Some(Default::default()),
+            HeadAct::Cancel => self.selecting = None,
+            HeadAct::Delete => {
+                let chosen: Vec<Conv> = self.selecting.iter().flatten().cloned().collect();
+                self.start_bulk_delete(&chosen);
+            }
+        }
+    }
+
+    /// Un canal du module ou un contact enregistré : on peut le supprimer.
+    fn deletable(&self, conv: &str) -> bool {
+        match conv.strip_prefix('#') {
+            Some(name) => self.channel_secret(name).is_some(),
+            None => self.live.as_ref().and_then(|l| l.node_of(conv)).is_some_and(|n| n.saved),
+        }
+    }
+
+    fn toggle_selected(&mut self, conv: Conv) {
+        if let Some(chosen) = &mut self.selecting {
+            if !chosen.remove(&conv) {
+                chosen.insert(conv);
+            }
+        }
+    }
 }
 
 /// Action en tête de liste, avec son « + ».
 fn add_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(side(), 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(side()), 34.0), Sense::click());
     let plate = rect.shrink2(vec2(12.0, 1.0));
     if response.hovered() {
         ui.painter().rect_filled(plate, 9.0, p.hover);
@@ -2345,6 +2578,20 @@ enum Act {
     Detail,
     /// Voir qui a écrit.
     Person,
+    /// Ne plus renvoyer seul ce message.
+    Cancel,
+}
+
+/// Ce qui change l'allure d'une bulle.
+#[derive(Clone, Copy, Default)]
+struct Look2 {
+    online: bool,
+    /// Secondes avant le prochain essai automatique.
+    wait: Option<u64>,
+    /// Message trouvé par la recherche : il ressort un instant.
+    flash: bool,
+    /// Le faire venir sous les yeux.
+    jump: bool,
 }
 
 /// Ce que l'on sait vraiment du sort d'un de nos messages.
@@ -2370,7 +2617,8 @@ fn passing(m: &Message, now: i64) -> (Mark, String) {
     (mark, text)
 }
 
-fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, online: bool) -> Option<Act> {
+fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, look: Look2) -> Option<Act> {
+    let online = look.online;
     let at = shown_at(m);
     let day = |t: i64| local(t).date_naive();
     if before.is_none_or(|b| day(shown_at(b)) != day(at)) {
@@ -2425,6 +2673,12 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
     if touch.hovered() {
         ui.painter().rect_stroke(rect, 14.0, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
     }
+    if look.flash {
+        ui.painter().rect_stroke(rect.expand(3.0), 16.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Outside);
+    }
+    if look.jump {
+        ui.scroll_to_rect(rect, Some(Align::Center));
+    }
     ui.painter().galley(rect.min + vec2(13.0, 9.0), text, p.ink);
     let touch = finish(ui, p, touch, rect, &tf!("Détail du message : {}", "Message details: {}", "Details van het bericht: {}", m.text), true).on_hover_text(t!(
         "Voir par où il est passé",
@@ -2445,7 +2699,16 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
         (None, None) => String::new(),
     };
     let clock = local(at).format("%H:%M").to_string();
-    let meta = if state.is_empty() { clock } else { format!("{clock} · {state}") };
+    let mut meta = if state.is_empty() { clock } else { format!("{clock} · {state}") };
+    let waiting = look.wait.filter(|_| trouble);
+    if let Some(seconds) = waiting {
+        meta.push_str(" · ");
+        meta.push_str(&if online {
+            tf!("nouvel essai dans {seconds} s", "trying again in {seconds} s", "nieuwe poging over {seconds} s")
+        } else {
+            t!("nouvel essai dès le retour du module", "trying again once the module is back", "nieuwe poging zodra de module terug is").to_owned()
+        });
+    }
     let mut act = if person { Some(Act::Person) } else { touch.clicked().then_some(Act::Detail) };
     ui.add_space(3.0);
     let layout = if mine { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
@@ -2457,8 +2720,15 @@ fn bubble(ui: &mut Ui, p: &Palette, m: &Message, before: Option<&Message>, onlin
             theme::mark(ui.painter(), p, spot.center(), *state, time);
             ui.label(RichText::new(&meta).font(medium(12.0)).color(state.color(p)));
         }
-        if trouble && online && button(ui, p, t!("Renvoyer", "Send again", "Opnieuw versturen"), Look::Link, true).clicked() {
-            act = Some(Act::Resend);
+        match waiting {
+            Some(_) => {
+                let hint = t!("Ne plus renvoyer ce message seul", "Stop resending this message by itself", "Dit bericht niet meer vanzelf opnieuw versturen");
+                if button(ui, p, t!("Annuler", "Cancel", "Annuleren"), Look::Link, true).on_hover_text(hint).clicked() {
+                    act = Some(Act::Cancel);
+                }
+            }
+            _ if trouble && online && button(ui, p, t!("Renvoyer", "Send again", "Opnieuw versturen"), Look::Link, true).clicked() => act = Some(Act::Resend),
+            _ => {}
         }
         if !mine {
             ui.label(RichText::new(meta).size(11.5).color(p.muted));
@@ -2741,7 +3011,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                acts.extend(bubble(ui, &palette(false), &m, None, true));
+                acts.extend(bubble(ui, &palette(false), &m, None, Look2 { online: true, ..Default::default() }));
             });
             output.textures_delta.clear();
         }
