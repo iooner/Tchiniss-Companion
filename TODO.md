@@ -15,12 +15,21 @@
 - [ ] Synchroniser l'horloge automatiquement au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app la règle à chaque connexion et sur demande.
 - [ ] Mettre à jour le micrologiciel du module Companion et du relais
 - [ ] Historique des tests de chaque relais, pour comparer les positions d'antenne
+- [ ] Connexion par câble USB, en plus du Bluetooth
+- [ ] Télémétrie des capteurs : demander à un contact ses mesures (température, humidité, batterie…), les garder et les montrer en courbes sur sa fiche
+- [ ] MQTT, seulement si la personne l'active : recevoir et envoyer les messages du réseau par internet via un serveur MQTT choisi, et y partager ou y lire la télémétrie. À prévoir avec un avertissement clair, car ce qui passe par ce serveur quitte la radio.
 
 ## Messages
 
 - [ ] Supprimer plusieurs canaux ou contacts d'un coup, après une seule confirmation
 - [ ] Ajouter plusieurs canaux ou contacts d'un coup, par exemple en collant une liste de liens
-- [ ] Notifications de message privé
+- [ ] Notifications de message privé, avec un son, en respectant la sourdine
+- [ ] Renvoi automatique d'un message non confirmé, après 15 secondes, 1 minute puis 3 minutes, avec un bouton pour l'annuler
+- [ ] Messages écrits pendant que le module est déconnecté, envoyés seuls à la reconnexion, même après un redémarrage de l'app
+- [ ] Garder les brouillons quand on change de conversation ou qu'on relance l'app
+- [ ] Repère « nouveaux messages » à l'endroit où on s'était arrêté
+- [ ] Recherche dans les messages
+- [ ] Exporter une conversation en fichier texte
 
 ## Application
 
