@@ -34,7 +34,7 @@
 ## Application
 
 - [ ] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) quand plus personne n'a une version jusqu'à la 1.1.5
-- [ ] Logo près de l'horloge, sur Windows et macOS
+- [ ] Logo près de l'horloge, sur Windows, macos et task bar linux
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
 - [ ] Signer les mises à jour avec une clé, si d'autres personnes publient un jour des versions
