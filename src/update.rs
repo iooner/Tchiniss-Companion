@@ -24,12 +24,16 @@ pub enum Answer {
     Latest,
     /// Publiée, mais le fichier de ce système n'y est pas encore joint.
     Soon(String),
+    /// Publiée depuis plus d'une heure, toujours sans le fichier de ce système : il ne viendra pas tout seul.
+    Missing(String),
     Ready(Update),
 }
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    published_at: Option<String>,
     assets: Vec<Asset>,
 }
 
@@ -45,7 +49,7 @@ fn file_name() -> String {
     match std::env::consts::OS {
         "macos" => "Tchiniss-Companion-macOS.zip".into(),
         "windows" => "Tchiniss-Companion-Windows.zip".into(),
-        // Jusqu'à la 1.1.5 : « Tchiniss-Companion-Linux-… », encore publié pour elles.
+        // Jusqu'à la 1.1.5 : « Tchiniss-Companion-Linux-… », plus joint ensuite.
         _ => format!("tchiniss-companion-linux-{}.tar.gz", std::env::consts::ARCH),
     }
 }
@@ -68,10 +72,17 @@ fn newer(release: Release, ours: &str, file: &str) -> Answer {
         return Answer::Latest;
     }
     let version = release.tag_name.trim_start_matches(['v', 'V']).to_owned();
+    let release_date = release.published_at;
     match release.assets.into_iter().find(|a| a.name == file && a.browser_download_url.starts_with(FILES)) {
         Some(asset) => Answer::Ready(Update { version, file: asset.browser_download_url, digest: asset.digest }),
+        None if late(release_date.as_deref(), chrono::Utc::now()) => Answer::Missing(version),
         None => Answer::Soon(version),
     }
+}
+
+/// Les fichiers sont joints en quelques dizaines de minutes. Passé une heure, il en manque un.
+fn late(published: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    published.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now.signed_duration_since(at) > chrono::Duration::hours(1))
 }
 
 pub fn check(ours: &str) -> Result<Answer, Box<dyn std::error::Error>> {
@@ -88,6 +99,7 @@ pub enum State {
     Asking,
     Latest,
     Soon(String),
+    Missing(String),
     Fetching(String),
     /// Elle s'installera quand la personne quittera l'application.
     Ready(String),
@@ -121,7 +133,12 @@ pub fn watch(ctx: eframe::egui::Context, ours: String, place: Result<Place, Why>
         loop {
             let (state, good) = look(&ours, &place, failures, &tell);
             failures = if good { 0 } else { failures + 1 };
-            let wait = if matches!(state, State::Soon(_)) { SOON } else { patience(failures) };
+            let wait = match state {
+                State::Soon(_) => SOON,
+                // Un fichier oublié peut être joint à la main : on regarde chaque heure.
+                State::Missing(_) => Duration::from_secs(3600),
+                _ => patience(failures),
+            };
             // Sans internet, l'application fonctionne comme d'habitude : on réessaie plus tard, sans rien dire.
             if wanted || state != State::Failed {
                 tell(state);
@@ -170,6 +187,7 @@ fn look(ours: &str, place: &Result<Place, Why>, failures: u32, tell: &dyn Fn(Sta
             return (State::Latest, true);
         }
         Ok(Answer::Soon(version)) => return (State::Soon(version), true),
+        Ok(Answer::Missing(version)) => return (State::Missing(version), true),
         Err(why) => {
             note("recherche d'une mise à jour", &*why);
             return (place.as_ref().ok().and_then(Place::staged).map_or(State::Failed, State::Ready), false);
@@ -243,5 +261,17 @@ mod tests {
         assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "a.zip"), Answer::Ready(Update { version: "2.0.0".into(), file: format!("{FILES}a.zip"), digest: Some("sha256:ab".into()) }));
         assert_eq!(newer(release("v2.0.0", "a.zip", FILES), "1.0.0", "b.zip"), soon);
         assert_eq!(newer(release("v2.0.0", "a.zip", "https://exemple.be/"), "1.0.0", "a.zip"), soon);
+    }
+
+    #[test]
+    fn a_file_still_missing_after_an_hour_is_said_missing() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-23T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        assert!(!late(Some("2026-12-23T11:30:00Z"), now));
+        assert!(late(Some("2026-12-23T10:00:00Z"), now));
+        assert!(!late(None, now));
+        assert!(!late(Some("hier"), now));
+        let mut old = release("v2.0.0", "a.zip", FILES);
+        old.published_at = Some("2020-01-01T00:00:00Z".into());
+        assert_eq!(newer(old, "1.0.0", "b.zip"), Answer::Missing("2.0.0".into()));
     }
 }

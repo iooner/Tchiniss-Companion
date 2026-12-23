@@ -1927,6 +1927,7 @@ impl App {
                 }
                 self.news.hear(match view.as_str() {
                     "settings-soon" => State::Soon("9.0.0".into()),
+                    "settings-missing" => State::Missing("9.0.0".into()),
                     "settings-fetching" => State::Fetching("9.0.0".into()),
                     "settings-ready" => State::Ready("9.0.0".into()),
                     "settings-failed" => manual(Why::Failed),

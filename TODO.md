@@ -35,7 +35,7 @@
 - [ ] Traduire avec un serveur LibreTranslate choisi par la personne (adresse et clé dans les réglages), par exemple celui du hackerspace, à la place de MyMemory
 - [ ] Traduire sur l'ordinateur, sans internet, avec les modèles libres de Firefox (Bergamot)
 
-- [ ] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) quand plus personne n'a une version jusqu'à la 1.1.5
+- [x] Ne plus publier l'archive Linux à l'ancien nom (`Tchiniss-Companion-Linux-…`) : GitHub la confondait avec la nouvelle (majuscules ignorées)
 - [ ] Signer l'app pour macOS et Windows
 - [ ] Installeur pour macOS et Windows
 - [ ] Signer les mises à jour avec une clé, si d'autres personnes publient un jour des versions

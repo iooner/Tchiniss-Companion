@@ -59,7 +59,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release upload "$TAG" dist/* --clobber
+      # Un fichier à la fois : si l'un est refusé, les autres sont quand même joints.
+      - run: |
+          status=0
+          for file in dist/*; do gh release upload "$TAG" "$file" --clobber || status=1; done
+          exit $status
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

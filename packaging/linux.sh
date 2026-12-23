@@ -20,8 +20,5 @@ pack() {
 pack tchiniss-companion tchiniss-companion
 tar -czf "dist/tchiniss-companion-linux-$arch.tar.gz" -C "$work" tchiniss-companion
 
-# Pour les versions jusqu'à la 1.1.5, qui cherchent ce fichier et « Tchiniss Companion/Tchiniss Companion » dedans
-# pour se mettre à jour seules. Au premier lancement, la nouvelle version se range sous le nom sans espace.
-# À retirer quand plus personne n'utilise ces versions.
-pack "Tchiniss Companion" "Tchiniss Companion"
-tar -czf "dist/Tchiniss-Companion-Linux-$arch.tar.gz" -C "$work" "Tchiniss Companion"
+# Plus d'archive à l'ancien nom « Tchiniss-Companion-Linux-… » : GitHub ne distingue pas les majuscules, et les deux
+# noms se gênaient. Une 1.1.5 ou plus ancienne se met à jour à la main, une seule fois.

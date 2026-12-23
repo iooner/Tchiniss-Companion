@@ -178,6 +178,14 @@ fn body(ui: &mut Ui, p: &Palette, state: &State, obstacle: Option<Why>, chosen: 
             ),
             p.muted,
         ),
+        State::Missing(version) => (
+            tf!(
+                "La version {version} est publiée, mais son fichier pour cet ordinateur manque encore. L'application réessaiera d'elle-même, il n'y a rien à faire de votre côté.",
+                "Version {version} is published, but its file for this computer is still missing. The app will try again by itself, there is nothing for you to do.",
+                "Versie {version} is gepubliceerd, maar het bestand voor deze computer ontbreekt nog. De app probeert het vanzelf opnieuw, je hoeft niets te doen."
+            ),
+            p.muted,
+        ),
         State::Fetching(version) => (tf!("La version {version} se télécharge…", "Version {version} is downloading…", "Versie {version} wordt gedownload…"), p.muted),
         State::Ready(version) => (
             tf!(
