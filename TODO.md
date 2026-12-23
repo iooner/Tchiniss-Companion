@@ -15,6 +15,7 @@
 
 ## Module et relais
 
+- [ ] Contrôle de « Mon module » en langage clair : horloge décalée, pas de position, batterie faible, région absente, avec un bouton pour corriger quand c'est possible
 - [ ] Configurer et piloter à distance, seulement si la personne l'active (opt-in)
 - [ ] Enregistrer le mot de passe de son relais pour le configurer dans l'app
 - [ ] Synchroniser l'horloge automatiquement au-delà d'un écart à choisir en secondes. Aujourd'hui, l'app la règle à chaque connexion et sur demande.
@@ -26,6 +27,8 @@
 
 ## Messages
 
+- [ ] « Relayé N fois » sous ses propres messages de canal, en comptant les répétitions que la radio réentend
+- [ ] Notes personnelles sur la fiche d'un contact ou d'un relais, gardées seulement sur l'ordinateur
 - [ ] Messages écrits pendant que le module est déconnecté, envoyés seuls à la reconnexion, même après un redémarrage de l'app
 - [ ] Garder les brouillons quand on change de conversation ou qu'on relance l'app
 - [ ] Repère « nouveaux messages » à l'endroit où on s'était arrêté
